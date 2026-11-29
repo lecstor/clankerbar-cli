@@ -219,6 +219,10 @@ func TestHandOverVerifiedRound_RefusesAnUnpushedLocalHead(t *testing.T) {
 	r.opts.taskDir = dir
 	r.opts.runner = &runnerBriefing{task: plane.TaskBrief{Branch: taskWorktreeBranch}}
 	r.d.newVerifier = func(workdir string, _ bool) deliveryVerifier { return delivery.New(workdir, "") }
+	// The head is read BEFORE the PR is opened, so this refusal must not leave an
+	// orphan PR behind: a recording opener proves none was asked for.
+	opener := &fakePROpener{}
+	r.d.newPROpener = func(string) prEnsurer { return opener }
 	r.end.doneReport = &config.DoneReport{Tests: "go test ./..."}
 	at := doneAttempt("")
 	at.inv.WorkDir = dir
@@ -228,6 +232,9 @@ func TestHandOverVerifiedRound_RefusesAnUnpushedLocalHead(t *testing.T) {
 
 	if len(rel.calls) != 0 {
 		t.Fatalf("writes = %v, want none: the pushed head could not be verified", rel.calls)
+	}
+	if len(opener.specs) != 0 {
+		t.Errorf("opened %d PRs, want none: the pushed head is read before the PR", len(opener.specs))
 	}
 	if at.res.Claim.Settled {
 		t.Error("the claim was settled without a verified pushed head")
@@ -283,6 +290,77 @@ func TestHandOverVerifiedRound_PRLinkFailureFailsClosed(t *testing.T) {
 	}
 	if at.res.Claim.Settled {
 		t.Error("the claim was settled although delivery.pr never landed")
+	}
+}
+
+// The fix hand-over reuses the tip its own origin check just read: one origin
+// read gives both the verdict and the delivery.commit (CLA-1046 review
+// 1.review-1.1), never two ls-remote round-trips.
+func TestApplyFixLastReport_ReadsOriginOnceForTheVerdictAndTheCommit(t *testing.T) {
+	rel := &reportReleaser{st: plane.TaskState{Outcome: "reviewed"}}
+	r := doneRun(t, reportFixLast, rel, resumed())
+	v := passVerifier()
+	r.d.newVerifier = func(string, bool) deliveryVerifier { return v }
+	opener := &fakePROpener{number: 9}
+	r.d.newPROpener = func(string) prEnsurer { return opener }
+	r.opts.runner = &runnerBriefing{task: plane.TaskBrief{Branch: "task/t-1"}}
+	at := doneAttempt(doneReportFor(`{"summary":"fixed it","findingUpdates":[]}`))
+	r.end.claim = &at.res
+
+	r.applyDoneReport(context.Background(), at)
+
+	if len(v.claims) != 1 {
+		t.Fatalf("origin checks = %d, want one: the delivery commit reuses the verdict's tip", len(v.claims))
+	}
+	if want := []string{callFindings, callBranch, callDelivery, callSubmit}; !equalCalls(rel.calls, want) {
+		t.Fatalf("writes = %v, want %v", rel.calls, want)
+	}
+	if len(rel.deliveries) != 1 || rel.deliveries[0].commit != testCheckpointTip || rel.deliveries[0].pr != "#9" {
+		t.Errorf("deliveries = %+v, want #9 at %s", rel.deliveries, testCheckpointTip)
+	}
+	if len(opener.specs) != 1 {
+		t.Errorf("opened %d PRs, want one", len(opener.specs))
+	}
+}
+
+// One helper decides every branch verdict: a pass with no tip is refused (it
+// names no origin head to record), and the claim carries the task's repo so an
+// ambiguous workdir resolves to the task's own repository (CLA-1046 review
+// 1.review-1.2, 1.review-1.3).
+func TestOriginBranchTip_VerdictsAndTheClaimItAsks(t *testing.T) {
+	cases := []struct {
+		name    string
+		report  delivery.Report
+		wantOK  bool
+		wantTip string
+		wantWhy string
+	}{
+		{"a pass with a tip", delivery.Report{Checks: []delivery.Check{{
+			Kind: delivery.BranchPushed, Status: delivery.Pass, Tip: "abc1234"}}}, true, "abc1234", ""},
+		{"a pass naming no tip", delivery.Report{Checks: []delivery.Check{{
+			Kind: delivery.BranchPushed, Status: delivery.Pass, Detail: "matching the local tip"}}}, false, "", "named no origin tip"},
+		{"a fail", delivery.Report{Checks: []delivery.Check{{
+			Kind: delivery.BranchPushed, Status: delivery.Fail, Detail: "unpushed"}}}, false, "", "unpushed"},
+		{"no branch check", delivery.Report{}, false, "", "no branch-push result"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fv := &fakeVerifier{report: tc.report}
+			r := &phaseRun{d: &Driver{cfg: &config.Config{}}, t: Target{}}
+			r.d.newVerifier = func(string, bool) deliveryVerifier { return fv }
+			r.opts.runner = &runnerBriefing{task: plane.TaskBrief{Repo: "acme/widgets"}}
+			at := doneAttempt("")
+			at.inv.WorkDir = "/repo"
+
+			tip, ok, why := r.originBranchTip(context.Background(), at, "task/t-1")
+
+			if ok != tc.wantOK || tip != tc.wantTip || !strings.Contains(why, tc.wantWhy) {
+				t.Errorf("originBranchTip = (%q, %v, %q), want (%q, %v, %q)", tip, ok, why, tc.wantTip, tc.wantOK, tc.wantWhy)
+			}
+			if len(fv.claims) != 1 || fv.claims[0].Repo != "acme/widgets" {
+				t.Errorf("claim = %+v, want the task's repo so an ambiguous workdir resolves", fv.claims)
+			}
+		})
 	}
 }
 

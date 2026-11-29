@@ -28,11 +28,13 @@ const prHandOverTimeout = 2 * time.Minute
 
 // handOverPR opens (or reuses) the PR for branch, records the delivery (the
 // pushed head commit AND the PR), and reports whether the hand-over may proceed.
-// It fails closed: a task whose pushed head cannot be read, or whose PR cannot
-// be opened or linked, is not handed to in_review, because that is exactly the
-// state this step exists to prevent. The caller keeps its claim live, so the
-// ordinary handback preserves the pushed branch for takeover.
-func (r *phaseRun) handOverPR(ctx context.Context, at *phaseAttempt, w plane.ReportWriter, st plane.TaskState, rep config.DoneReport, branch string) bool {
+// commit is the origin tip the caller already verified; empty reads it here, as
+// the verify-phase hand-over has no earlier check to reuse. It fails closed: a
+// task whose pushed head cannot be read, or whose PR cannot be opened or linked,
+// is not handed to in_review, because that is exactly the state this step exists
+// to prevent. The caller keeps its claim live, so the ordinary handback preserves
+// the pushed branch for takeover.
+func (r *phaseRun) handOverPR(ctx context.Context, at *phaseAttempt, w plane.ReportWriter, st plane.TaskState, rep config.DoneReport, branch, commit string) bool {
 	if strings.TrimSpace(branch) == "" {
 		r.noteReportProblem("the task names no branch to open a pull request from, so it was not handed over")
 		return false
@@ -40,10 +42,13 @@ func (r *phaseRun) handOverPR(ctx context.Context, at *phaseAttempt, w plane.Rep
 	// The plane's auto-approve CI arm compares delivery.commit with the trusted
 	// report's head, so this must be the pushed tip - never the session's report
 	// and never a local branch that may hold commits origin does not have.
-	commit, err := r.pushedHead(ctx, at, branch)
-	if err != nil {
-		r.noteReportProblem("the pushed head of %s could not be read (%v) — the task was not handed over, and its pushed branch is kept for takeover", branch, err)
-		return false
+	if strings.TrimSpace(commit) == "" {
+		var err error
+		commit, err = r.pushedHead(ctx, at, branch)
+		if err != nil {
+			r.noteReportProblem("the pushed head of %s could not be read (%v) — the task was not handed over, and its pushed branch is kept for takeover", branch, err)
+			return false
+		}
 	}
 	number, err := r.ensurePR(ctx, at, st, rep, branch)
 	if err != nil {
@@ -67,32 +72,14 @@ func (r *phaseRun) handOverPR(ctx context.Context, at *phaseAttempt, w plane.Rep
 	return true
 }
 
-// pushedHead is the sha the branch's pull request carries on origin. It runs the
-// delivery gate's own branch check, whose Tip is the remote head git resolved -
-// the same verified origin tip a checkpoint hands the review phase. A check that
-// cannot pass has no tip, and the hand-over refuses rather than record a commit
-// the auto-approve CI arm would compare against and reject as moved.
+// pushedHead is the sha the branch's pull request carries on origin, shaped as
+// the error the hand-over reports when origin does not verify it.
 func (r *phaseRun) pushedHead(ctx context.Context, at *phaseAttempt, branch string) (string, error) {
-	if r.d.newVerifier == nil || strings.TrimSpace(at.inv.WorkDir) == "" {
-		return "", errors.New("there is no working tree to read the pushed head from")
+	tip, ok, why := r.originBranchTip(ctx, at, branch)
+	if !ok {
+		return "", errors.New(why)
 	}
-	v := r.d.newVerifier(at.inv.WorkDir, r.d.cfg.AllowUncheckedPRFor(r.t.Name))
-	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryCheckTimeout)
-	defer cancel()
-	out := v.Verify(hctx, delivery.Claim{Label: claimLabel(at.res.Claim), Branch: branch})
-	for _, c := range out.Checks {
-		if c.Kind != delivery.BranchPushed {
-			continue
-		}
-		if c.Status == delivery.Pass && strings.TrimSpace(c.Tip) != "" {
-			return strings.TrimSpace(c.Tip), nil
-		}
-		if detail := strings.TrimSpace(c.Detail); detail != "" {
-			return "", errors.New(detail)
-		}
-		return "", fmt.Errorf("%s is not verified on the origin remote", branch)
-	}
-	return "", errors.New("the delivery check returned no branch-push result")
+	return tip, nil
 }
 
 // worktreeReclaimTimeout bounds the local git commands that remove the tree.

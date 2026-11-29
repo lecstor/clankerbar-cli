@@ -1,7 +1,7 @@
 // report_writes.go — the writes a runner makes ABOUT a session's own records:
 // the outcome it declared, the reviewer's durable record, the fixer's finding
-// updates, the delivery's pull request, and the hand-over. They share one
-// interface because all of them sign with the holding run.
+// updates, the delivery's commit and pull request, and the hand-over. They share
+// one interface because all of them sign with the holding run.
 package plane
 
 import (

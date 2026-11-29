@@ -575,7 +575,10 @@ func TestCloseOutDeclaresTheMergeSHAOverTheHandoverHead(t *testing.T) {
 	f := newCloseOutFixture(t, false)
 	f.servePlane(t, "clanker")
 	// The queue read the close-out works is the task as the runner handed it
-	// over: delivery.commit names the PR's head.
+	// over: delivery.commit names the PR's head. ApprovedForCloseOut decodes only
+	// id/ref/branch/repo, so this block is deliberately inert - that is what makes
+	// the pre-merge head unable to leak into the close-out, and the assertions
+	// below prove the declared commit is the merge sha, not this one.
 	f.plane.serveTool("list_tasks", fmt.Sprintf(
 		`{"tasks":[{"id":%q,"ref":%q,"title":"a task","branch":%q,"repo":%q,`+
 			`"delivery":{"commit":%q,"pr":"#%d","integrationBranch":null}}],"count":1,"total":1,"view":"full"}`,
