@@ -274,7 +274,10 @@ func (r *phaseRun) applyFixLastReport(ctx context.Context, w plane.ReportWriter,
 	// The hand-over names a branch the next clanker can actually fetch, so origin must have it before
 	// the task leaves this run's hands.
 	branch := r.doneBranch(at)
-	if onOrigin, why := r.branchOnOrigin(ctx, at, branch); !onOrigin {
+	// The tip read here is the delivery.commit the hand-over records: one origin
+	// read for both the verdict and the value, never a second check moments later.
+	tip, onOrigin, why := r.originBranchTip(ctx, at, branch)
+	if !onOrigin {
 		r.noteReportProblem("the task branch %q is not verified on the origin remote (%s), so the task was not handed over", branch, why)
 		return
 	}
@@ -286,7 +289,7 @@ func (r *phaseRun) applyFixLastReport(ctx context.Context, w plane.ReportWriter,
 	// The runner owns the PR: it opens (or reuses) it and links it on the task BEFORE the hand-over,
 	// so a task can never sit in in_review with delivery.pr null. A failure here leaves the claim
 	// live and the pushed branch for takeover.
-	if !r.handOverPR(ctx, at, w, st, rep, branch) {
+	if !r.handOverPR(ctx, at, w, st, rep, branch, tip) {
 		return
 	}
 	sub := plane.Submission{
@@ -377,7 +380,7 @@ func (r *phaseRun) handOverVerifiedRound(ctx context.Context, at *phaseAttempt, 
 	if branch == "" {
 		branch = r.end.branch
 	}
-	if !r.handOverPR(ctx, at, w, st, rep, branch) {
+	if !r.handOverPR(ctx, at, w, st, rep, branch, "") {
 		return
 	}
 	sub := plane.Submission{RiskDeclared: rep.RiskDeclared(), Touches: riskTouches(rep)}
@@ -473,29 +476,46 @@ func (r *phaseRun) recordVerifiedBranch(ctx context.Context, at *phaseAttempt, b
 	return true
 }
 
-// branchOnOrigin runs the same delivery check the phase evidence gate runs: a branch may only be
-// recorded, or handed over, when origin really has it.
-func (r *phaseRun) branchOnOrigin(ctx context.Context, at *phaseAttempt, branch string) (bool, string) {
-	if branch == "" {
-		return false, "the task names no branch"
+// originBranchTip runs the delivery gate's branch-push check for one branch and
+// returns the origin tip it verified. ok is false with why when origin does not
+// verify the branch; a Pass that names no tip is not a verified tip either. One
+// copy of the check, so recording a branch and handing it over read origin the
+// same way (CLA-1046). Repo resolves the review-clone ambiguity the way
+// verifyDeliveries does (CLA-351).
+func (r *phaseRun) originBranchTip(ctx context.Context, at *phaseAttempt, branch string) (tip string, ok bool, why string) {
+	if strings.TrimSpace(branch) == "" {
+		return "", false, "the task names no branch"
 	}
-	if r.d.newVerifier == nil || at.inv.WorkDir == "" {
-		return false, "there is no working tree to check it from"
+	if r.d.newVerifier == nil || strings.TrimSpace(at.inv.WorkDir) == "" {
+		return "", false, "there is no working tree to check it from"
 	}
 	v := r.d.newVerifier(at.inv.WorkDir, r.d.cfg.AllowUncheckedPRFor(r.t.Name))
 	vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryCheckTimeout)
 	defer cancel()
-	out := v.Verify(vctx, delivery.Claim{Label: claimLabel(at.res.Claim), Branch: branch})
+	out := v.Verify(vctx, delivery.Claim{Label: claimLabel(at.res.Claim), Branch: branch, Repo: r.taskRepoSlug()})
 	for _, c := range out.Checks {
 		if c.Kind != delivery.BranchPushed {
 			continue
 		}
 		if c.Status == delivery.Pass {
-			return true, ""
+			if tip := strings.TrimSpace(c.Tip); tip != "" {
+				return tip, true, ""
+			}
+			return "", false, fmt.Sprintf("%s passed the branch check, but the check named no origin tip", branch)
 		}
-		return false, c.Detail
+		if detail := strings.TrimSpace(c.Detail); detail != "" {
+			return "", false, detail
+		}
+		return "", false, fmt.Sprintf("%s is not verified on the origin remote", branch)
 	}
-	return false, "the check returned no branch-push result"
+	return "", false, "the check returned no branch-push result"
+}
+
+// branchOnOrigin runs the same delivery check the phase evidence gate runs: a branch may only be
+// recorded when origin really has it.
+func (r *phaseRun) branchOnOrigin(ctx context.Context, at *phaseAttempt, branch string) (bool, string) {
+	_, ok, why := r.originBranchTip(ctx, at, branch)
+	return ok, why
 }
 
 // doneTask reads the task a report's writes are appended to. A failed read is a reportProblem, not
