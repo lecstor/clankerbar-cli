@@ -41,9 +41,11 @@ type ReportWriter interface {
 	// round in the same atomic write.
 	SubmitForReview(ctx context.Context, taskID, runID string, s Submission) error
 
-	// RecordDeliveryPR records the pull request a runner-owned hand-over
-	// carries, before the hand-over moves the task to in_review.
-	RecordDeliveryPR(ctx context.Context, taskID, runID, pr string) error
+	// RecordDelivery records the delivery a runner-owned hand-over carries -
+	// the pull request AND the exact pushed head commit - before the hand-over
+	// moves the task to in_review. Both go in one statusless write so a task
+	// never carries one without the other.
+	RecordDelivery(ctx context.Context, taskID, runID, commit, pr string) error
 }
 
 var _ ReportWriter = (*mcpReleaser)(nil)
@@ -96,21 +98,29 @@ func (r *mcpReleaser) RecordOutcome(ctx context.Context, taskID, runID, outcome 
 	})
 }
 
-// RecordDeliveryPR records the pull request a runner-owned hand-over carries. It
-// writes ONLY the delivery's pr member: a retried hand-over must not restate the
-// branch, the outcome or a status the task already carries.
-func (r *mcpReleaser) RecordDeliveryPR(ctx context.Context, taskID, runID, pr string) error {
+// RecordDelivery records the delivery a runner-owned hand-over carries: the
+// pushed head commit and the pull request. Both are required together - the
+// plane's auto-approve CI arm refuses a task whose delivery names no commit
+// (CLA-978/CLA-1046), so recording the PR alone would leave exactly the silent
+// refusal this write exists to prevent. It writes ONLY those two members: a
+// retried hand-over must not restate the branch, the outcome or a status the
+// task already carries.
+func (r *mcpReleaser) RecordDelivery(ctx context.Context, taskID, runID, commit, pr string) error {
 	if taskID == "" || runID == "" {
-		return errors.New("record delivery PR: taskId and runId are both required")
+		return errors.New("record delivery: taskId and runId are both required")
+	}
+	commit = strings.TrimSpace(commit)
+	if commit == "" {
+		return errors.New("record delivery: refusing to record no pushed head commit")
 	}
 	pr = strings.TrimSpace(pr)
 	if pr == "" {
-		return errors.New("record delivery PR: refusing to record an empty pull request")
+		return errors.New("record delivery: refusing to record an empty pull request")
 	}
 	return r.call(ctx, "record_progress", map[string]any{
 		"taskId":   taskID,
 		"runId":    runID,
-		"delivery": map[string]any{"pr": pr},
+		"delivery": map[string]any{"commit": commit, "pr": pr},
 	})
 }
 

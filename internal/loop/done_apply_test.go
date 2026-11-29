@@ -21,14 +21,14 @@ import (
 // The write order a test asserts against. Reads are counted, never listed: only
 // the writes have an order the plane depends on.
 const (
-	callOutcome    = "RecordOutcome"
-	callAppend     = "AppendReview"
-	callFindings   = "UpdateFindings"
-	callSubmit     = "SubmitForReview"
-	callBranch     = "RecordBranch"
-	callPark       = "Park"
-	callClose      = "CloseReviewRound"
-	callDeliveryPR = "RecordDeliveryPR"
+	callOutcome  = "RecordOutcome"
+	callAppend   = "AppendReview"
+	callFindings = "UpdateFindings"
+	callSubmit   = "SubmitForReview"
+	callBranch   = "RecordBranch"
+	callPark     = "Park"
+	callClose    = "CloseReviewRound"
+	callDelivery = "RecordDelivery"
 )
 
 // reportReleaser is the runner's plane client as a done report uses it: the
@@ -43,15 +43,18 @@ type reportReleaser struct {
 	// errs fails one write by its call name, for the write-failure paths.
 	errs map[string]error
 
-	outcomes []string
-	appends  []plane.ReviewAppend
-	updates  [][]plane.FindingUpdate
-	submits  []plane.Submission
-	branches []string
-	parks    []string
-	prs      []string
-	rounds   int
+	outcomes   []string
+	appends    []plane.ReviewAppend
+	updates    [][]plane.FindingUpdate
+	submits    []plane.Submission
+	branches   []string
+	parks      []string
+	deliveries []deliveryCall
+	rounds     int
 }
+
+// deliveryCall is one hand-over delivery write: the pushed head and the PR.
+type deliveryCall struct{ commit, pr string }
 
 func (r *reportReleaser) TaskState(context.Context, string) (plane.TaskState, error) {
 	if r.stErr != nil {
@@ -111,12 +114,13 @@ func (r *reportReleaser) SubmitForReview(_ context.Context, _, _ string, sub pla
 	return nil
 }
 
-// RecordDeliveryPR records the PR the runner opened, before the hand-over it belongs to.
-func (r *reportReleaser) RecordDeliveryPR(_ context.Context, _, _, pr string) error {
-	if err := r.write(callDeliveryPR); err != nil {
+// RecordDelivery records the PR the runner opened and the pushed head it
+// carries, before the hand-over they belong to.
+func (r *reportReleaser) RecordDelivery(_ context.Context, _, _, commit, pr string) error {
+	if err := r.write(callDelivery); err != nil {
 		return err
 	}
-	r.prs = append(r.prs, pr)
+	r.deliveries = append(r.deliveries, deliveryCall{commit: commit, pr: pr})
 	return nil
 }
 
@@ -178,6 +182,10 @@ func doneRun(t *testing.T, kind reportKind, rel plane.Releaser, prev *harness.Re
 	// The runner opens the PR itself now, so every report path that hands a task over needs the
 	// opener it calls. Tests that drive the opener's failure replace this.
 	r.d.newPROpener = func(string) prEnsurer { return &fakePROpener{} }
+	// A hand-over also records the pushed head, resolved through the delivery
+	// gate. The default is the fake every phase-seam test uses; a test that
+	// cares what origin says replaces it.
+	r.d.newVerifier = func(string, bool) deliveryVerifier { return passVerifier() }
 	return r
 }
 
@@ -358,11 +366,11 @@ func TestApplyDoneReport_FixLastAnswersFindingsThenSubmits(t *testing.T) {
 
 	r.applyDoneReport(context.Background(), at)
 
-	if want := []string{callFindings, callBranch, callDeliveryPR, callSubmit}; !equalCalls(rel.calls, want) {
-		t.Fatalf("writes = %v, want %v — the branch is recorded, the PR is linked, and the hand-over carries the outcome", rel.calls, want)
+	if want := []string{callFindings, callBranch, callDelivery, callSubmit}; !equalCalls(rel.calls, want) {
+		t.Fatalf("writes = %v, want %v — the branch is recorded, the delivery is linked, and the hand-over carries the outcome", rel.calls, want)
 	}
-	if len(rel.prs) != 1 || rel.prs[0] != "#42" {
-		t.Errorf("delivery prs = %v, want the runner's opened PR", rel.prs)
+	if len(rel.deliveries) != 1 || rel.deliveries[0].pr != "#42" || rel.deliveries[0].commit != testCheckpointTip {
+		t.Errorf("deliveries = %+v, want the runner's opened PR at the verified pushed head", rel.deliveries)
 	}
 	if len(rel.submits) != 1 {
 		t.Fatalf("submissions = %+v, want one", rel.submits)

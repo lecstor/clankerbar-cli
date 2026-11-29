@@ -74,11 +74,14 @@ func TestRecordOutcome_RefusesLocally(t *testing.T) {
 	}
 }
 
-func TestRecordDeliveryPR_RequestShape(t *testing.T) {
+// The hand-over's delivery write names BOTH halves. delivery.commit is the one
+// the plane's auto-approve CI arm compares with the trusted report's head
+// (CLA-1046): a write carrying only the PR leaves the task at no_delivery_commit.
+func TestRecordDelivery_RequestShape(t *testing.T) {
 	srv, got := serve(t, http.StatusOK, okBody)
 
-	if err := mustClient(t, srv).RecordDeliveryPR(context.Background(), "t-1", "r-1", "#12"); err != nil {
-		t.Fatalf("RecordDeliveryPR: %v", err)
+	if err := mustClient(t, srv).RecordDelivery(context.Background(), "t-1", "r-1", "abc1234def5678", "#12"); err != nil {
+		t.Fatalf("RecordDelivery: %v", err)
 	}
 	if name := toolName(t, got.body); name != "record_progress" {
 		t.Errorf("tool = %q, want record_progress", name)
@@ -86,44 +89,46 @@ func TestRecordDeliveryPR_RequestShape(t *testing.T) {
 	want := map[string]any{
 		"taskId":   "t-1",
 		"runId":    "r-1",
-		"delivery": map[string]any{"pr": "#12"},
+		"delivery": map[string]any{"commit": "abc1234def5678", "pr": "#12"},
 	}
 	if args := toolArgs(t, got.body); !reflect.DeepEqual(args, want) {
 		t.Errorf("arguments = %+v, want %+v", args, want)
 	}
 }
 
-func TestRecordDeliveryPR_TrimsThePR(t *testing.T) {
+func TestRecordDelivery_TrimsBothMembers(t *testing.T) {
 	srv, got := serve(t, http.StatusOK, okBody)
 
-	if err := mustClient(t, srv).RecordDeliveryPR(context.Background(), "t-1", "r-1", "  #12  "); err != nil {
-		t.Fatalf("RecordDeliveryPR: %v", err)
+	if err := mustClient(t, srv).RecordDelivery(context.Background(), "t-1", "r-1", "  abc1234  ", "  #12  "); err != nil {
+		t.Fatalf("RecordDelivery: %v", err)
 	}
 	want := map[string]any{
 		"taskId":   "t-1",
 		"runId":    "r-1",
-		"delivery": map[string]any{"pr": "#12"},
+		"delivery": map[string]any{"commit": "abc1234", "pr": "#12"},
 	}
 	if args := toolArgs(t, got.body); !reflect.DeepEqual(args, want) {
 		t.Errorf("arguments = %+v, want the trimmed %+v", args, want)
 	}
 }
 
-func TestRecordDeliveryPR_RefusesLocally(t *testing.T) {
+func TestRecordDelivery_RefusesLocally(t *testing.T) {
 	cases := []struct {
 		name          string
 		taskID, runID string
-		pr            string
+		commit, pr    string
 	}{
-		{name: "empty task id", runID: "r-1", pr: "#12"},
-		{name: "empty run id", taskID: "t-1", pr: "#12"},
-		{name: "empty pr", taskID: "t-1", runID: "r-1"},
-		{name: "whitespace pr", taskID: "t-1", runID: "r-1", pr: "   "},
+		{name: "empty task id", runID: "r-1", commit: "abc1234", pr: "#12"},
+		{name: "empty run id", taskID: "t-1", commit: "abc1234", pr: "#12"},
+		{name: "empty commit", taskID: "t-1", runID: "r-1", pr: "#12"},
+		{name: "whitespace commit", taskID: "t-1", runID: "r-1", commit: "   ", pr: "#12"},
+		{name: "empty pr", taskID: "t-1", runID: "r-1", commit: "abc1234"},
+		{name: "whitespace pr", taskID: "t-1", runID: "r-1", commit: "abc1234", pr: "   "},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, got := serve(t, http.StatusOK, okBody)
-			if err := mustClient(t, srv).RecordDeliveryPR(context.Background(), tc.taskID, tc.runID, tc.pr); err == nil {
+			if err := mustClient(t, srv).RecordDelivery(context.Background(), tc.taskID, tc.runID, tc.commit, tc.pr); err == nil {
 				t.Fatal("a value the plane would refuse must be refused locally")
 			}
 			if len(got.bodies) != 0 {
