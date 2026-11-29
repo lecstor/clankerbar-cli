@@ -4,7 +4,9 @@ package loop
 // reviewed through (CLA-1035). A session used to open it and reclaim its tree
 // in the gap before its done report; a session that died there left a PR the
 // task never named and a worktree nobody removed. The runner now opens (or
-// reuses) the PR, records delivery.pr, and only then hands the task over.
+// reuses) the PR, records the delivery (the pushed head and the PR), and only
+// then hands the task over. The commit is load-bearing: the plane's
+// auto-approve CI arm compares it with the trusted report's head (CLA-1046).
 
 import (
 	"context"
@@ -85,7 +87,10 @@ func (r *phaseRun) pushedHead(ctx context.Context, at *phaseAttempt, branch stri
 		if c.Status == delivery.Pass && strings.TrimSpace(c.Tip) != "" {
 			return strings.TrimSpace(c.Tip), nil
 		}
-		return "", fmt.Errorf("%s", c.Detail)
+		if detail := strings.TrimSpace(c.Detail); detail != "" {
+			return "", errors.New(detail)
+		}
+		return "", fmt.Errorf("%s is not verified on the origin remote", branch)
 	}
 	return "", errors.New("the delivery check returned no branch-push result")
 }

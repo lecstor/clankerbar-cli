@@ -4494,12 +4494,16 @@ section note.
 > a PR the task never named, delivery.pr null, and a worktree nobody removed.
 >
 > The runner now runs the whole sequence after a terminal done report: open (or
-> reuse) the PR, record delivery.pr, submit_for_review, then reclaim the tree.
-> The order is the property. A PR that cannot be opened or linked fails the
-> hand-over closed - no submit, no reclaim, the claim stays live and the pushed
-> branch survives for takeover - because an in_review task with no PR is the
-> state this replaces. A reclaim failure is only a warning: by then the task is
-> safely in review with its PR open and linked.
+> reuse) the PR, record the delivery (delivery.commit, the pushed head, with
+> delivery.pr), submit_for_review, then reclaim the tree. The commit is the
+> pushed head the delivery gate verified on origin - never the session's report -
+> because the plane's auto-approve CI arm compares it with the trusted report's
+> head (CLA-1046). The order is the property. A pushed head that cannot be
+> verified, or a PR that cannot be opened or linked, fails the hand-over closed -
+> no submit, no reclaim, the claim stays live and the pushed branch survives for
+> takeover - because an in_review task with no PR is the state this replaces. A
+> reclaim failure is only a warning: by then the task is safely in review with
+> its PR open and linked.
 >
 > The title is `<ref>: <task title>`, so the PR is always matched back to its
 > task; the body is assembled deterministically from the task's record (ref,

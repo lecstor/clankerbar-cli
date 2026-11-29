@@ -566,6 +566,45 @@ func TestCloseOutMergesACleanApprovedTask(t *testing.T) {
 	}
 }
 
+// A runner hand-over records the PRE-merge pushed head as delivery.commit
+// (CLA-1046), so an approved task reaches the close-out with a commit that is
+// not the merge commit. The close-out must still declare the merge sha it made
+// and pass the ancestor check on it - the hand-over's head is the PR's head,
+// never its own delivery.
+func TestCloseOutDeclaresTheMergeSHAOverTheHandoverHead(t *testing.T) {
+	f := newCloseOutFixture(t, false)
+	f.servePlane(t, "clanker")
+	// The queue read the close-out works is the task as the runner handed it
+	// over: delivery.commit names the PR's head.
+	f.plane.serveTool("list_tasks", fmt.Sprintf(
+		`{"tasks":[{"id":%q,"ref":%q,"title":"a task","branch":%q,"repo":%q,`+
+			`"delivery":{"commit":%q,"pr":"#%d","integrationBranch":null}}],"count":1,"total":1,"view":"full"}`,
+		closeOutTestTask, closeOutTestRef, closeOutTestHead, closeOutTestRepo, f.headOID, closeOutTestPR))
+
+	d := f.supervisor(0)
+	f.run(d)
+
+	closed := f.callsFor("complete_task")
+	if len(closed) != 1 {
+		t.Fatalf("complete_task calls = %d, want 1: %v", len(closed), f.plane.planeCalls())
+	}
+	decl, ok := closed[0].args["delivery"].(map[string]any)
+	if !ok {
+		t.Fatalf("the close carries no delivery block: %v", closed[0].args)
+	}
+	mergeSHA, _ := decl["commit"].(string)
+	if mergeSHA == "" {
+		t.Fatalf("delivery.commit = %v, want the merge commit's sha", decl["commit"])
+	}
+	if mergeSHA == f.headOID {
+		t.Fatalf("delivery.commit = %s, want the merge commit, not the hand-over head", mergeSHA)
+	}
+	if got := decl["mergeVerified"]; got != true {
+		t.Errorf("delivery.mergeVerified = %v, want true (the driver ran the ancestor check)", got)
+	}
+	mustGit(t, f.remote, "merge-base", "--is-ancestor", mergeSHA, "refs/heads/"+closeOutTestBase)
+}
+
 // A repo whose origin carries no `staging`: its default branch is `integration`,
 // which is exactly what a phase brief resolves for it (config.ResolvePRBase: no
 // pr_base, no staging on origin, so origin's default). The close-out must merge
