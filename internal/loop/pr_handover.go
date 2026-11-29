@@ -4,7 +4,9 @@ package loop
 // reviewed through (CLA-1035). A session used to open it and reclaim its tree
 // in the gap before its done report; a session that died there left a PR the
 // task never named and a worktree nobody removed. The runner now opens (or
-// reuses) the PR, records delivery.pr, and only then hands the task over.
+// reuses) the PR, records the delivery (the pushed head and the PR), and only
+// then hands the task over. The commit is load-bearing: the plane's
+// auto-approve CI arm compares it with the trusted report's head (CLA-1046).
 
 import (
 	"context"
@@ -24,15 +26,29 @@ import (
 // one retry - so a wedged gh cannot hold a finished phase open indefinitely.
 const prHandOverTimeout = 2 * time.Minute
 
-// handOverPR opens (or reuses) the PR for branch, records delivery.pr, and
-// reports whether the hand-over may proceed. It fails closed: a task whose PR
-// cannot be opened or linked is not handed to in_review, because that is exactly
-// the state this step exists to prevent. The caller keeps its claim live, so the
-// ordinary handback preserves the pushed branch for takeover.
-func (r *phaseRun) handOverPR(ctx context.Context, at *phaseAttempt, w plane.ReportWriter, st plane.TaskState, rep config.DoneReport, branch string) bool {
+// handOverPR opens (or reuses) the PR for branch, records the delivery (the
+// pushed head commit AND the PR), and reports whether the hand-over may proceed.
+// commit is the origin tip the caller already verified; empty reads it here, as
+// the verify-phase hand-over has no earlier check to reuse. It fails closed: a
+// task whose pushed head cannot be read, or whose PR cannot be opened or linked,
+// is not handed to in_review, because that is exactly the state this step exists
+// to prevent. The caller keeps its claim live, so the ordinary handback preserves
+// the pushed branch for takeover.
+func (r *phaseRun) handOverPR(ctx context.Context, at *phaseAttempt, w plane.ReportWriter, st plane.TaskState, rep config.DoneReport, branch, commit string) bool {
 	if strings.TrimSpace(branch) == "" {
 		r.noteReportProblem("the task names no branch to open a pull request from, so it was not handed over")
 		return false
+	}
+	// The plane's auto-approve CI arm compares delivery.commit with the trusted
+	// report's head, so this must be the pushed tip - never the session's report
+	// and never a local branch that may hold commits origin does not have.
+	if strings.TrimSpace(commit) == "" {
+		var err error
+		commit, err = r.pushedHead(ctx, at, branch)
+		if err != nil {
+			r.noteReportProblem("the pushed head of %s could not be read (%v) — the task was not handed over, and its pushed branch is kept for takeover", branch, err)
+			return false
+		}
 	}
 	number, err := r.ensurePR(ctx, at, st, rep, branch)
 	if err != nil {
@@ -44,15 +60,26 @@ func (r *phaseRun) handOverPR(ctx context.Context, at *phaseAttempt, w plane.Rep
 		return false
 	}
 	pr := fmt.Sprintf("#%d", number)
-	// delivery.pr lands BEFORE submit_for_review: a later refusal of the
-	// hand-over must still leave the PR linked to the task.
-	if err := w.RecordDeliveryPR(ctx, at.res.Claim.TaskID, at.res.Claim.RunID, pr); err != nil {
-		r.noteReportWrite("recording delivery.pr "+pr, err)
+	// The delivery lands BEFORE submit_for_review: a later refusal of the
+	// hand-over must still leave the PR and the exact head it carries linked to
+	// the task, so a retry reuses them and the plane's CI evidence can match.
+	if err := w.RecordDelivery(ctx, at.res.Claim.TaskID, at.res.Claim.RunID, commit, pr); err != nil {
+		r.noteReportWrite("recording the delivery ("+pr+" at "+shortSHA(commit)+")", err)
 		return false
 	}
-	log.Printf("%siteration %d: the %s phase: PR %s is open for %s (base %s) — the runner recorded it as the task's delivery",
-		labelOf(r.t), r.drainNum, r.phaseLabel(), pr, branch, r.prBase)
+	log.Printf("%siteration %d: the %s phase: PR %s is open for %s (base %s) at %s — the runner recorded it as the task's delivery",
+		labelOf(r.t), r.drainNum, r.phaseLabel(), pr, branch, r.prBase, shortSHA(commit))
 	return true
+}
+
+// pushedHead is the sha the branch's pull request carries on origin, shaped as
+// the error the hand-over reports when origin does not verify it.
+func (r *phaseRun) pushedHead(ctx context.Context, at *phaseAttempt, branch string) (string, error) {
+	tip, ok, why := r.originBranchTip(ctx, at, branch)
+	if !ok {
+		return "", errors.New(why)
+	}
+	return tip, nil
 }
 
 // worktreeReclaimTimeout bounds the local git commands that remove the tree.
