@@ -16,6 +16,11 @@ type Range struct {
 	// Base and Head are the revisions to diff, e.g. a merge base and the tip.
 	Base string
 	Head string
+	// TempDir is where Diff writes the git attributes file. It is required and
+	// deliberately not a fallback to os.TempDir: the daemon must keep its
+	// scratch under its own state dir, because $TMPDIR may be a small tmpfs
+	// with a per-user quota that fails a review at this seam (CLA-1047).
+	TempDir string
 }
 
 // goAttributes maps Go files to git's built-in golang diff driver, which
@@ -29,7 +34,7 @@ const goAttributes = "*.go diff=golang\n"
 // than writing .gitattributes, so the repository is never modified. A
 // repository's own .gitattributes takes precedence where it names a driver.
 func Diff(r Range) (string, error) {
-	name, cleanup, err := goAttributesFile()
+	name, cleanup, err := goAttributesFile(r.TempDir)
 	if err != nil {
 		return "", err
 	}
@@ -51,15 +56,17 @@ func Diff(r Range) (string, error) {
 	return string(out), nil
 }
 
-// goAttributesFile writes goAttributes to a temporary file outside any
-// repository and returns its path with the function that removes it.
-func goAttributesFile() (string, func(), error) {
-	f, err := os.CreateTemp("", "reviewmap-attrs-*")
+// goAttributesFile writes goAttributes to a temporary file in dir — outside any
+// repository — and returns its path with the function that removes it.
+func goAttributesFile(dir string) (string, func(), error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", nil, errors.New("reviewmap diff: no temp dir: the caller must pass the daemon's scratch directory (config.TempDir), not rely on os.TempDir")
+	}
+	f, err := os.CreateTemp(dir, "reviewmap-attrs-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("reviewmap diff: %w", err)
 	}
-	// git runs with its own working directory, so the path must be absolute
-	// for a relative TMPDIR to resolve the same file.
+	// git runs with its own working directory, so the path must be absolute.
 	name, err := filepath.Abs(f.Name())
 	if err != nil {
 		f.Close()

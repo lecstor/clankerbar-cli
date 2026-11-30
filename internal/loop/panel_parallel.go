@@ -431,7 +431,17 @@ func panelHasCommit(ctx context.Context, dir, commitish string) bool {
 // does not pre-exist: git itself refuses an existing path, so the driver cannot accidentally adopt
 // a tree somebody else owns.
 func (d *Driver) createPanelWorktree(ctx context.Context, repoRoot, tip, label string) (string, error) {
-	root := panelWorktreeRoot(repoRoot)
+	fallback := ""
+	if _, ok := fleetWorktreeRoot(repoRoot); !ok {
+		// CLA-1047: no fleet layout to sit in, so use the daemon's own scratch
+		// dir rather than $TMPDIR, which the daemon does not size or quota.
+		tempDir, err := d.tempDir()
+		if err != nil {
+			return "", fmt.Errorf("review panel: no worktree root: %w", err)
+		}
+		fallback = tempDir
+	}
+	root := panelWorktreeRoot(repoRoot, fallback)
 	dir := filepath.Join(root, fmt.Sprintf("panel-%s-%s-%s", sanitizePanelLabel(label), time.Now().Format("20060102-150405"), randomTail()))
 	if _, err := panelGit(ctx, repoRoot, "worktree", "add", "--detach", dir, tip); err != nil {
 		_ = os.RemoveAll(dir)
@@ -470,12 +480,14 @@ func (d *Driver) removePanelWorktree(repoRoot, dir string) {
 }
 
 // panelWorktreeRoot picks where a member's worktree is made, preferring the fleet's own worktrees
-// directory so it sits inside the project's permission scope.
-func panelWorktreeRoot(repoRoot string) string {
+// directory so it sits inside the project's permission scope. fallback is the daemon's scratch
+// directory when no fleet layout exists; the caller resolves it, so this function cannot reach for
+// $TMPDIR (CLA-1047).
+func panelWorktreeRoot(repoRoot, fallback string) string {
 	if root, ok := fleetWorktreeRoot(repoRoot); ok {
 		return root
 	}
-	return os.TempDir()
+	return fallback
 }
 
 // fleetWorktreeRoot resolves the fleet's worktree area for a checkout. ok=false means no known

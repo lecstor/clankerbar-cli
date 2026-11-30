@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/lecstor/clankerbar-cli/internal/config"
+	"github.com/lecstor/clankerbar-cli/internal/tempdir"
 )
 
 // ReviewMapOptions is one `clankerbar review map`. The plan is always the
@@ -25,6 +26,10 @@ type ReviewMapOptions struct {
 	FlowMax     int
 	Title       string
 	Description string
+	// TempDir is the scratch dir the maps builder writes its git attributes
+	// file in. Empty resolves to the default daemon scratch dir under the state
+	// home; it is never os.TempDir (CLA-1047).
+	TempDir string
 }
 
 // ReviewMapItems counts what the plan numbered: the M items, the F items (the
@@ -61,14 +66,27 @@ const (
 
 // ReviewMap builds the plan `review run --method maps-session` would send for
 // repo@base..head and returns it as the document the skill reference reads. It
-// starts no harness session, loads no config and touches no network: it works
-// on a machine with no clankerbar config.
+// starts no harness session, loads no config FILE and touches no network: it
+// works on a machine with no clankerbar config (its scratch dir resolves from
+// the default state home when TempDir is empty, CLA-1047).
 //
 // Unlike RunReview it reads Repo as given rather than checking out a temporary
 // worktree — the reviewer subagent must work in the checkout the map came from
 // — so the checkout has to be at Head: the flow map's `git grep` reads the
 // checked-out tree. The repository is never modified.
 func ReviewMap(opts ReviewMapOptions) (*ReviewMapReport, error) {
+	tempDir := strings.TrimSpace(opts.TempDir)
+	if tempDir == "" {
+		// A zero Config resolves the DEFAULT state dir (state home + the cwd's
+		// slug) without reading a config file, so this command still works on a
+		// machine with no clankerbar config.
+		var err error
+		tempDir, err = tempdir.Open(&config.Config{})
+		if err != nil {
+			return nil, fmt.Errorf("prepare the temp dir: %w", err)
+		}
+		opts.TempDir = tempDir
+	}
 	repo, err := reviewRunRepo(opts.Repo)
 	if err != nil {
 		return nil, err
@@ -104,6 +122,7 @@ func ReviewMap(opts ReviewMapOptions) (*ReviewMapReport, error) {
 	plan, err := reviewMapsPlan(repo, base, head, "", ReviewRunOptions{
 		ChunkSize: opts.ChunkSize,
 		FlowMax:   opts.FlowMax,
+		TempDir:   opts.TempDir,
 	})
 	if err != nil {
 		return nil, err

@@ -330,6 +330,7 @@ func TestMapsSessionPlanFor_BuildsFromTheMergeBaseDiff(t *testing.T) {
 		MapsSession:  &config.MapsSessionOptions{ChunkSize: 25},
 	}
 	r := &phaseRun{
+		d:      &Driver{cfg: &config.Config{WorkDir: repo}},
 		ph:     ph,
 		shape:  phaseShape{captured: ph},
 		opts:   phaseRunOpts{taskDir: repo, runner: &runnerBriefing{baseSHA: base}},
@@ -620,6 +621,7 @@ func TestMapsSessionPlanFor_DiffsTheReviewedTip(t *testing.T) {
 		ReviewMethod: config.ReviewMethodMapsSession,
 	}
 	r := &phaseRun{
+		d:      &Driver{cfg: &config.Config{WorkDir: repo}},
 		ph:     ph,
 		shape:  phaseShape{captured: ph},
 		opts:   phaseRunOpts{taskDir: repo, runner: &runnerBriefing{baseSHA: base}},
@@ -953,6 +955,7 @@ func TestMapsSessionPlanFor_EmbedsTheHunkFromTheDiff(t *testing.T) {
 			EmbedHunks: &config.EmbedHunksOptions{Enabled: true}},
 	}
 	r := &phaseRun{
+		d:      &Driver{cfg: &config.Config{WorkDir: repo}},
 		ph:     ph,
 		shape:  phaseShape{captured: ph},
 		opts:   phaseRunOpts{taskDir: repo, runner: &runnerBriefing{baseSHA: base}},

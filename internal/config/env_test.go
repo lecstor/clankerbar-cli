@@ -468,3 +468,45 @@ func TestVerifyEnvFilePathRefusesAnEmptyFile(t *testing.T) {
 		t.Fatalf("want an empty-file refusal, got %v", err)
 	}
 }
+
+// SessionEnvValue resolves one variable with the same precedence SessionEnv
+// uses, without touching any other entry. doctor's temp-dir probe relies on
+// this: it must see the session's TMPDIR without running every declared
+// fromCommand a second time.
+func TestSessionEnvValueOverlayAndAbsence(t *testing.T) {
+	c := defaults()
+	c.Harness = "claude"
+	c.Env = EnvMap{"TMPDIR": {Literal: "/top"}, "ONLY_TOP": {Literal: "x"}}
+	c.Harnesses = map[string]HarnessConfig{"claude": {Env: EnvMap{"TMPDIR": {Literal: "/harness"}}}}
+	c.Projects = []Project{{
+		Slug: "p",
+		Env:  EnvMap{"TMPDIR": {Literal: "/project"}},
+		EnvPerHarness: map[string]EnvMap{
+			"claude": {"TMPDIR": {Literal: "/pair"}},
+		},
+	}}
+
+	got, ok, err := c.SessionEnvValue("claude", "p", "TMPDIR")
+	if err != nil || !ok {
+		t.Fatalf("SessionEnvValue = %q, %v, %v; want /pair, true, nil", got, ok, err)
+	}
+	if got != "/pair" {
+		t.Errorf("TMPDIR = %q, want the most specific layer (/pair)", got)
+	}
+	if _, ok, err := c.SessionEnvValue("claude", "p", "NOT_DECLARED"); err != nil || ok {
+		t.Errorf("an undeclared variable must be (false, nil), got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSessionEnvValueResolvesFromCommand(t *testing.T) {
+	prev := RunEnvCommand
+	t.Cleanup(func() { RunEnvCommand = prev })
+	RunEnvCommand = func(string) (string, error) { return "/from-command", nil }
+
+	c := defaults()
+	c.Env = EnvMap{"TMPDIR": CommandEnv("print-tmpdir")}
+	got, ok, err := c.SessionEnvValue(c.Harness, "", "TMPDIR")
+	if err != nil || !ok || got != "/from-command" {
+		t.Fatalf("SessionEnvValue = %q, %v, %v; want /from-command, true, nil", got, ok, err)
+	}
+}

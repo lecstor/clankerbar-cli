@@ -18,6 +18,7 @@ import (
 	"github.com/lecstor/clankerbar-cli/internal/config"
 	"github.com/lecstor/clankerbar-cli/internal/harness"
 	"github.com/lecstor/clankerbar-cli/internal/reviewmap"
+	"github.com/lecstor/clankerbar-cli/internal/tempdir"
 )
 
 // ReviewRunOptions is one standalone review. Base is required; Head defaults to HEAD.
@@ -38,6 +39,11 @@ type ReviewRunOptions struct {
 	Title       string
 	Description string
 	Console     io.Writer
+
+	// TempDir is where the review's temporary worktree and the maps builder's
+	// attributes file live. Empty resolves to the daemon's scratch dir under its
+	// state dir; it is never os.TempDir (CLA-1047).
+	TempDir string
 
 	// Seams for the tests; production leaves them nil and gets the real harness, the discovered config
 	// and a real `git worktree remove`.
@@ -120,6 +126,19 @@ func RunReview(ctx context.Context, opts ReviewRunOptions) (*ReviewRunReport, er
 			return nil, fmt.Errorf("load config: %w", err)
 		}
 	}
+	// CLA-1047: the review worktree and the attributes file go under the
+	// daemon's own scratch dir, never $TMPDIR. Resolve it before any temp file
+	// is created, so a quota'd /tmp cannot fail the run at a seam.
+	tempDir := strings.TrimSpace(opts.TempDir)
+	if tempDir == "" {
+		tempDir, err = tempdir.Open(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("prepare the daemon temp dir: %w", err)
+		}
+	} else if tempDir, err = tempdir.Ensure(tempDir); err != nil {
+		return nil, err
+	}
+	opts.TempDir = tempDir
 	adapter, err := harness.Get(opts.Harness)
 	if err != nil {
 		return nil, fmt.Errorf("harness %q: %w", opts.Harness, err)
@@ -143,7 +162,7 @@ func RunReview(ctx context.Context, opts ReviewRunOptions) (*ReviewRunReport, er
 		remove = removeReviewWorktree
 	}
 
-	root, err := os.MkdirTemp("", "clankerbar-review-*")
+	root, err := os.MkdirTemp(opts.TempDir, "clankerbar-review-*")
 	if err != nil {
 		return nil, fmt.Errorf("create the review worktree: %w", err)
 	}
@@ -290,7 +309,7 @@ func reviewRunInvocation(opts ReviewRunOptions, cfg *config.Config, method, wt, 
 // repo must be a checkout ROOT: the flow map's git grep is scoped to and prints
 // paths relative to its working directory.
 func reviewMapsPlan(repo, base, head, phaseModel string, opts ReviewRunOptions) (*mapsSessionPlan, error) {
-	rng := reviewmap.Range{Repo: repo, Base: base, Head: head}
+	rng := reviewmap.Range{Repo: repo, Base: base, Head: head, TempDir: opts.TempDir}
 	diff, err := reviewmap.Diff(rng)
 	if err != nil {
 		return nil, fmt.Errorf("map the change: %w", err)

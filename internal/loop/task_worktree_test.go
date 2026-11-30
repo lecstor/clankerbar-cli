@@ -708,20 +708,24 @@ func TestTaskWorktree_ResumeRefusesBranchNotOnOriginOutsideTheRoots(t *testing.T
 	}
 }
 
-// The panel's root rule is unchanged: a throwaway member tree falls back to the
-// OS temp dir when no known layout exists.
-func TestPanelWorktreeRootFallsBackToTempDir(t *testing.T) {
+// The panel's root rule: a throwaway member tree falls back to the daemon's own
+// scratch dir, never os.TempDir (CLA-1047), when no known layout exists.
+func TestPanelWorktreeRootFallsBackToTheDaemonScratchDir(t *testing.T) {
 	checkout := filepath.Join(t.TempDir(), "repo")
 	if err := os.MkdirAll(checkout, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := panelWorktreeRoot(checkout); got != os.TempDir() {
-		t.Errorf("panelWorktreeRoot = %q, want the temp dir %q", got, os.TempDir())
+	fallback := filepath.Join(t.TempDir(), "daemon-tmp")
+	if err := os.MkdirAll(fallback, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := panelWorktreeRoot(checkout, fallback); got != fallback {
+		t.Errorf("panelWorktreeRoot = %q, want the daemon scratch dir %q", got, fallback)
 	}
 	if err := os.MkdirAll(checkout+"-wt", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := panelWorktreeRoot(checkout); got != checkout+"-wt" {
+	if got := panelWorktreeRoot(checkout, fallback); got != checkout+"-wt" {
 		t.Errorf("panelWorktreeRoot = %q, want %q", got, checkout+"-wt")
 	}
 }

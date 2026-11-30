@@ -317,6 +317,15 @@ func (v *Verifier) ReadPRMergeState(ctx context.Context, repo, slug string, num 
 	}, nil
 }
 
+// WithTempDir sets where IsolatedClone creates its throwaway clone. The daemon
+// points this at its own state-dir scratch area (CLA-1047); there is deliberately
+// no os.TempDir fallback, because a host whose /tmp is a quota'd tmpfs must not be
+// able to fail a close-out at this seam.
+func (v *Verifier) WithTempDir(dir string) *Verifier {
+	v.tempDir = dir
+	return v
+}
+
 // IsolatedClone makes a THROWAWAY clone of repo for the close-out's remote reads,
 // and returns it with the func that removes it.
 //
@@ -340,7 +349,10 @@ func (v *Verifier) IsolatedClone(ctx context.Context, repo, remote string) (stri
 	if strings.TrimSpace(url) == "" {
 		return "", nil, fmt.Errorf("isolated clone: %s has no URL", remote)
 	}
-	dir, err := os.MkdirTemp("", "clankerbar-closeout-")
+	if strings.TrimSpace(v.tempDir) == "" {
+		return "", nil, errors.New("isolated clone: no temp dir: call WithTempDir with the daemon's scratch directory")
+	}
+	dir, err := os.MkdirTemp(v.tempDir, "clankerbar-closeout-")
 	if err != nil {
 		return "", nil, fmt.Errorf("isolated clone: %v", err)
 	}

@@ -69,6 +69,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,6 +78,7 @@ import (
 	"github.com/lecstor/clankerbar-cli/internal/delivery"
 	"github.com/lecstor/clankerbar-cli/internal/harness"
 	"github.com/lecstor/clankerbar-cli/internal/plane"
+	"github.com/lecstor/clankerbar-cli/internal/tempdir"
 )
 
 // Defaults for the restart backoff, the stop settle window, and the roster
@@ -528,6 +530,14 @@ func Supervise(ctx context.Context, o Options) error {
 			return fmt.Errorf("supervise: %w", err)
 		}
 		d.cacheDir = dir
+	}
+	// CLA-1047: the close-out's isolated clones are supervisor scratch. Prepare
+	// the directory at startup and clear a crashed predecessor's leftovers before
+	// the first close-out pass can need it.
+	if dir, err := tempdir.Sweep(filepath.Join(d.cacheDir, "tmp")); err != nil {
+		log.Printf("supervise: no usable scratch dir under %s (%v) - close-outs will refuse rather than write to $TMPDIR", d.cacheDir, err)
+	} else {
+		log.Printf("supervise: scratch in %s", dir)
 	}
 	// The supervisor's own lines get the same durable home the daemons' have
 	// (CLA-701): a supervisor is the process an operator asks "why did that

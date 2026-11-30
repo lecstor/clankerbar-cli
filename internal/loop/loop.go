@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -374,21 +375,32 @@ func NewMulti(cfg *config.Config, h harness.Adapter, targets []Target) *Driver {
 		waitGrace:           time.Minute,
 		limitBeaconInterval: 5 * time.Minute,
 		startRefusals:       make(map[string]int),
-		newVerifier: func(workdir string, allowUncheckedPR bool) deliveryVerifier {
-			v := delivery.New(workdir, "")
-			if allowUncheckedPR {
-				v.AllowUncheckedPR()
-			}
-			return v
-		},
-		newPROpener: func(workdir string) prEnsurer { return delivery.New(workdir, "") },
-		newSalvager: func(workdir string) workSalvager { return salvage.New(workdir, "") },
-		newAdapter:  harness.Get,
-		probePRBase: ProbeOriginPRBase,
+		newPROpener:         func(workdir string) prEnsurer { return delivery.New(workdir, "") },
+		newSalvager:         func(workdir string) workSalvager { return salvage.New(workdir, "") },
+		newAdapter:          harness.Get,
+		probePRBase:         ProbeOriginPRBase,
 
 		originBranch:    readOriginBranch,
 		prepareWorktree: prepareTaskWorktree,
 		worktreeCheck:   claimWorktreeRefusal,
+	}
+	// Assigned after the literal so the closure can resolve the driver's own
+	// scratch dir lazily: Run opens the state dir after construction.
+	d.newVerifier = func(workdir string, allowUncheckedPR bool) deliveryVerifier {
+		v := delivery.New(workdir, "")
+		if allowUncheckedPR {
+			v.AllowUncheckedPR()
+		}
+		// CLA-1047: the close-out's isolated clone is daemon scratch, so it
+		// belongs under the state dir rather than $TMPDIR. A failure here leaves
+		// the verifier without one; IsolatedClone then refuses with the reason
+		// instead of writing to a host path the daemon does not own.
+		if dir, err := d.tempDir(); err == nil {
+			v.WithTempDir(dir)
+		} else {
+			log.Printf("delivery verifier: no daemon temp dir: %v", err)
+		}
+		return v
 	}
 	d.now = time.Now
 	for i := range d.rcVersions {
