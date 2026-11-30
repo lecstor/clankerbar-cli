@@ -19,11 +19,28 @@ import (
 	"github.com/lecstor/clankerbar-cli/internal/statedir"
 )
 
-// Open prepares the scratch directory belonging to cfg's state dir and returns
-// its absolute path. The state dir is opened exactly as the loop opens it, so a
-// symlink or ownership problem on the way is refused here rather than surfacing
-// later as a failed phase.
+// Open prepares the scratch ROOT belonging to cfg's state dir and returns its
+// absolute path. It is where a standalone CLI command (`review run`, `review
+// map`) writes; the running daemon uses OpenDaemon's subtree instead, so its
+// per-drain sweep cannot delete a command's checkout.
+//
+// The state dir is opened exactly as the loop opens it, so a symlink or
+// ownership problem on the way is refused here rather than surfacing later as a
+// failed phase.
 func Open(cfg *config.Config) (string, error) {
+	return openScratch(cfg, (*statedir.Dir).TempDir)
+}
+
+// OpenDaemon prepares the daemon-owned scratch subtree under cfg's state dir
+// (the one SweepTemp clears at each drain boundary) and returns its absolute
+// path. Failing here is a startup failure: a phase that writes scratch would
+// fail later, one seam at a time, with an error that names the phase rather
+// than the cause.
+func OpenDaemon(cfg *config.Config) (string, error) {
+	return openScratch(cfg, (*statedir.Dir).DaemonTempDir)
+}
+
+func openScratch(cfg *config.Config, at func(*statedir.Dir) (string, error)) (string, error) {
 	stateDir, err := cfg.ResolveStateDir()
 	if err != nil {
 		return "", err
@@ -33,7 +50,7 @@ func Open(cfg *config.Config) (string, error) {
 		return "", err
 	}
 	defer st.Close()
-	return st.TempDir()
+	return at(st)
 }
 
 // Ensure prepares dir as a scratch directory and returns it. It exists for the

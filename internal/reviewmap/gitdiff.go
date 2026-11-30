@@ -20,7 +20,7 @@ type Range struct {
 	// deliberately not a fallback to os.TempDir: the daemon must keep its
 	// scratch under its own state dir, because $TMPDIR may be a small tmpfs
 	// with a per-user quota that fails a review at this seam (CLA-1047). The
-	// daemon passes <state dir>/tmp (statedir.Dir.TempDir).
+	// daemon passes <state dir>/.clankerbar-tmp/daemon (statedir.Dir.DaemonTempDir).
 	TempDir string
 }
 

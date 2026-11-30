@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -391,15 +390,9 @@ func NewMulti(cfg *config.Config, h harness.Adapter, targets []Target) *Driver {
 		if allowUncheckedPR {
 			v.AllowUncheckedPR()
 		}
-		// CLA-1047: the close-out's isolated clone is daemon scratch, so it
-		// belongs under the state dir rather than $TMPDIR. A failure here leaves
-		// the verifier without one; IsolatedClone then refuses with the reason
-		// instead of writing to a host path the daemon does not own.
-		if dir, err := d.tempDir(); err == nil {
-			v.WithTempDir(dir)
-		} else {
-			log.Printf("delivery verifier: no daemon temp dir: %v", err)
-		}
+		// No WithTempDir here: deliveryVerifier exposes only Verify, and the
+		// close-out that needs an isolated clone is the supervisor's job, which
+		// wires its own scratch dir.
 		return v
 	}
 	d.now = time.Now

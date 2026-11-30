@@ -442,6 +442,12 @@ func (d *Driver) createPanelWorktree(ctx context.Context, repoRoot, tip, label s
 		fallback = tempDir
 	}
 	root := panelWorktreeRoot(repoRoot, fallback)
+	if root == "" {
+		// The fleet layout was there when the fallback was decided and gone by
+		// the second stat. Building `panel-...` relative to the checkout would
+		// land a throwaway worktree INSIDE the repository, so refuse instead.
+		return "", fmt.Errorf("review panel: no worktree root: the fleet layout under %s disappeared and no daemon scratch dir was supplied", repoRoot)
+	}
 	dir := filepath.Join(root, fmt.Sprintf("panel-%s-%s-%s", sanitizePanelLabel(label), time.Now().Format("20060102-150405"), randomTail()))
 	if _, err := panelGit(ctx, repoRoot, "worktree", "add", "--detach", dir, tip); err != nil {
 		_ = os.RemoveAll(dir)

@@ -8,7 +8,9 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/lecstor/clankerbar-cli/internal/config"
 	"github.com/lecstor/clankerbar-cli/internal/harness"
+	"github.com/lecstor/clankerbar-cli/internal/statedir"
 )
 
 // reviewMapFiveItemRepo builds a checkout whose base..head diff has exactly
@@ -336,5 +339,90 @@ func TestReviewMapJSONShape(t *testing.T) {
 		if _, ok := last[key]; ok {
 			t.Errorf("the findings turn carries %q, want it left to the notes turns: %s", key, doc["turns"])
 		}
+	}
+}
+
+// The default scratch resolves from the state home now, so a bad revision must
+// fail BEFORE the command creates (and later has to remove) a state directory.
+func TestReviewMapValidatesBeforePreparingScratch(t *testing.T) {
+	r, _, _ := reviewMapFiveItemRepo(t)
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", "")
+
+	_, err := ReviewMap(ReviewMapOptions{Repo: r.dir, Base: "no-such-revision", Head: "HEAD"})
+	if err == nil {
+		t.Fatal("ReviewMap accepted a base that does not exist")
+	}
+	if !strings.Contains(err.Error(), "base") {
+		t.Errorf("error = %v, want the invalid base named - the scratch must not be resolved first", err)
+	}
+	if strings.Contains(err.Error(), "state home") {
+		t.Errorf("error = %v, want the revision error; the state home was consulted before validation", err)
+	}
+}
+
+// With the scratch resolved from the state home, a machine with no home
+// directory cannot run `review map`. That is a documented dependency, and it
+// must be an honest error rather than a silent fall back to $TMPDIR.
+func TestReviewMapNeedsAStateHomeForItsScratch(t *testing.T) {
+	r, base, head := reviewMapFiveItemRepo(t)
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", "")
+
+	_, err := ReviewMap(ReviewMapOptions{Repo: r.dir, Base: base, Head: head})
+	if err == nil || !strings.Contains(err.Error(), "state home") {
+		t.Fatalf("error = %v, want the missing state home named", err)
+	}
+}
+
+// The directory the default scratch creates per invocation is removed before
+// returning: no daemon owns this state dir, so nothing else would ever sweep it.
+func TestReviewMapRemovesTheScratchItCreates(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	r, base, head := reviewMapFiveItemRepo(t)
+
+	if _, err := ReviewMap(ReviewMapOptions{Repo: r.dir, Base: base, Head: head, ChunkSize: 1}); err != nil {
+		t.Fatalf("ReviewMap: %v", err)
+	}
+
+	stateDir, err := (&config.Config{}).ResolveStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(stateDir, statedir.TempDirName)
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return // nothing was created at all: also fine
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("review map left scratch behind: %v", names)
+	}
+}
+
+// A caller-supplied TempDir is trimmed and prepared the same way RunReview
+// prepares its own, so surrounding whitespace or a not-yet-created directory
+// does not reach os.CreateTemp as a raw path.
+func TestReviewMapPreparesACallerSuppliedTempDir(t *testing.T) {
+	r, base, head := reviewMapFiveItemRepo(t)
+	dir := filepath.Join(t.TempDir(), "supplied")
+
+	if _, err := ReviewMap(ReviewMapOptions{
+		Repo: r.dir, Base: base, Head: head, TempDir: "  " + dir + "  ",
+	}); err != nil {
+		t.Fatalf("ReviewMap: %v", err)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatalf("the caller's temp dir was not created: %v", err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("caller temp dir is %v mode %04o, want a 0700 directory", fi.Mode().Type(), fi.Mode().Perm())
 	}
 }

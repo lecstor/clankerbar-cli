@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/lecstor/clankerbar-cli/internal/config"
+	"github.com/lecstor/clankerbar-cli/internal/statedir"
 )
 
 func tempDirCheckEnv(probe func(string, int64) error) doctorEnv {
@@ -175,5 +176,91 @@ func TestDoctorChecksIncludeTheSessionTempProbe(t *testing.T) {
 	c := find(t, doctorChecks(context.Background(), validCfg(t), e), "session temp dir")
 	if c.status != warn {
 		t.Errorf("status = %v, want WARN from the failing probe (%s)", c.status, c.detail)
+	}
+}
+
+// The daemon's review scratch is a DIFFERENT directory from the session TMPDIR,
+// and it is the one the original incident filled: doctor must probe it too.
+func TestDaemonScratchProbesTheReviewScratch(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg := &config.Config{Harness: "claude", WorkDir: t.TempDir()}
+
+	var gotDir string
+	var gotSize int64
+	checks := checkDaemonScratch(cfg, tempDirCheckEnv(func(d string, size int64) error {
+		gotDir, gotSize = d, size
+		return nil
+	}))
+	if len(checks) != 1 || checks[0].status != pass {
+		t.Fatalf("checks = %+v, want one PASS", checks)
+	}
+	stateDir, err := cfg.ResolveStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(stateDir, statedir.TempDirName, statedir.DaemonTempName); gotDir != want {
+		t.Errorf("probed %q, want the daemon's review scratch %q", gotDir, want)
+	}
+	if gotSize != sessionTempProbeBytes {
+		t.Errorf("probe size = %d, want %d", gotSize, sessionTempProbeBytes)
+	}
+}
+
+// A full or quota'd state-dir volume passes df and the old one-byte write; only
+// the real probe catches it, and its failure is a WARN naming the directory.
+func TestDaemonScratchProbeFailureWarns(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg := &config.Config{Harness: "claude", WorkDir: t.TempDir()}
+
+	checks := checkDaemonScratch(cfg, tempDirCheckEnv(func(string, int64) error {
+		return os.ErrPermission
+	}))
+	if len(checks) != 1 || checks[0].status != warn {
+		t.Fatalf("checks = %+v, want one WARN", checks)
+	}
+	c := checks[0]
+	if !strings.Contains(c.detail, statedir.DaemonTempName) {
+		t.Errorf("detail = %q, want it to name the scratch dir", c.detail)
+	}
+	if !strings.Contains(c.remedy, "state_dir") {
+		t.Errorf("remedy = %q, want it to name the knob", c.remedy)
+	}
+}
+
+// A DECLARED empty TMPDIR is what the child gets: the harness then falls back to
+// the platform default, and the probe must answer about that, not about the
+// daemon's inherited environment.
+func TestSessionTempDirTreatsADeclaredEmptyValueAsAuthoritative(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	cfg := &config.Config{
+		Harness: "claude",
+		Env:     config.EnvMap{"TMPDIR": {Literal: ""}},
+	}
+	var got string
+	checkSessionTempDir(cfg, tempDirCheckEnv(func(d string, _ int64) error {
+		got = d
+		return nil
+	}))
+	if got != "/tmp" {
+		t.Errorf("probed %q, want /tmp (the platform default an empty TMPDIR gives the child)", got)
+	}
+}
+
+// A relative TMPDIR resolves against the directory the session runs in, not
+// doctor's own cwd.
+func TestSessionTempDirResolvesARelativeValueAgainstTheSessionWorkdir(t *testing.T) {
+	workdir := t.TempDir()
+	cfg := &config.Config{
+		Harness: "claude",
+		WorkDir: workdir,
+		Env:     config.EnvMap{"TMPDIR": {Literal: "scratch"}},
+	}
+	var got string
+	checkSessionTempDir(cfg, tempDirCheckEnv(func(d string, _ int64) error {
+		got = d
+		return nil
+	}))
+	if want := filepath.Join(workdir, "scratch"); got != want {
+		t.Errorf("probed %q, want %q resolved against the session workdir", got, want)
 	}
 }

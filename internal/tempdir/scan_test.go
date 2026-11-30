@@ -59,6 +59,9 @@ func TestDaemonTempCallsNeverReachTMPDIRImplicitly(t *testing.T) {
 	}
 	root := moduleRoot(t)
 	var violations []string
+	// Only the trees that become the shipped daemon are scanned. `scripts/` and
+	// `docs/` hold operator tooling and examples, not the daemon process; the
+	// scan is deliberately scoped rather than claiming to cover the module.
 	for _, tree := range []string{"internal", "cmd"} {
 		dir := filepath.Join(root, tree)
 		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
@@ -124,19 +127,75 @@ func scanFile(t *testing.T, path, rel string, allow map[string]bool) []string {
 			if len(call.Args) == 0 {
 				return true
 			}
-			lit, ok := call.Args[0].(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
+			why = tempArgDerivation(call.Args[0])
+			if why == "" {
 				return true // an explicit directory: not this test's concern
 			}
-			if strings.Trim(lit.Value, `"`) != "" {
-				return true
-			}
-			why = "passes an empty dir, so it lands in $TMPDIR"
 		}
 		out = append(out, rel+":"+strconv.Itoa(fset.Position(call.Pos()).Line)+": "+name+" "+why)
 		return true
 	})
 	return out
+}
+
+// tempArgDerivation reports why one temp-dir argument reaches $TMPDIR: an empty
+// string literal, or any expression that derives the path from os.TempDir or a
+// temp-directory environment variable. It is syntactic — an identifier that was
+// assigned os.TempDir earlier in the function is out of scope — but it catches
+// the shapes a future call site is actually written in.
+func tempArgDerivation(arg ast.Expr) string {
+	if lit, ok := arg.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+		if v, err := strconv.Unquote(lit.Value); err == nil && strings.TrimSpace(v) == "" {
+			return "passes an empty dir, so it lands in $TMPDIR"
+		}
+		return ""
+	}
+	why := ""
+	ast.Inspect(arg, func(n ast.Node) bool {
+		if why != "" {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok || pkg.Name != "os" {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "TempDir":
+			why = "derives the dir from os.TempDir"
+		case "Getenv", "LookupEnv":
+			if len(call.Args) == 0 {
+				return true
+			}
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				why = "derives the dir from the environment"
+				return true
+			}
+			if v, err := strconv.Unquote(lit.Value); err == nil && isTempDirEnv(v) {
+				why = "reads the process temp dir from $" + v
+			}
+		}
+		return true
+	})
+	return why
+}
+
+// isTempDirEnv names the environment variables that carry the process's temp
+// directory on the platforms this tool runs on.
+func isTempDirEnv(name string) bool {
+	switch strings.ToUpper(name) {
+	case "TMPDIR", "TEMP", "TMP":
+		return true
+	}
+	return false
 }
 
 // moduleRoot walks up from the test binary's cwd to the directory holding go.mod.

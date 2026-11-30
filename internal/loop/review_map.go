@@ -9,6 +9,7 @@ package loop
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/lecstor/clankerbar-cli/internal/config"
@@ -66,27 +67,19 @@ const (
 
 // ReviewMap builds the plan `review run --method maps-session` would send for
 // repo@base..head and returns it as the document the skill reference reads. It
-// starts no harness session, loads no config FILE and touches no network: it
-// works on a machine with no clankerbar config (its scratch dir resolves from
-// the default state home when TempDir is empty, CLA-1047).
+// starts no harness session, loads no config FILE and touches no network.
+//
+// Its scratch resolves from the DEFAULT state home (HOME or XDG_STATE_HOME) when
+// TempDir is empty, so unlike the pre-CLA-1047 version it needs a writable state
+// home; the directory it creates is removed before returning. Resolution happens
+// after the repository and revisions validate, so a bad invocation does not
+// create a state directory on its way to refusing.
 //
 // Unlike RunReview it reads Repo as given rather than checking out a temporary
 // worktree — the reviewer subagent must work in the checkout the map came from
 // — so the checkout has to be at Head: the flow map's `git grep` reads the
 // checked-out tree. The repository is never modified.
 func ReviewMap(opts ReviewMapOptions) (*ReviewMapReport, error) {
-	tempDir := strings.TrimSpace(opts.TempDir)
-	if tempDir == "" {
-		// A zero Config resolves the DEFAULT state dir (state home + the cwd's
-		// slug) without reading a config file, so this command still works on a
-		// machine with no clankerbar config.
-		var err error
-		tempDir, err = tempdir.Open(&config.Config{})
-		if err != nil {
-			return nil, fmt.Errorf("prepare the temp dir: %w", err)
-		}
-		opts.TempDir = tempDir
-	}
 	repo, err := reviewRunRepo(opts.Repo)
 	if err != nil {
 		return nil, err
@@ -118,11 +111,30 @@ func ReviewMap(opts ReviewMapOptions) (*ReviewMapReport, error) {
 	if at != head {
 		return nil, fmt.Errorf("review map needs the checkout at the reviewed head %s, but %s is at %s: the flow map's git grep reads the checked-out tree, so a map built here would list uses from the wrong revision", head, repo, at)
 	}
+	// Resolve the scratch only once the invocation is known to be viable. The
+	// default root lives under the state home; the attributes file gets its own
+	// directory under it, removed on every path so a map run leaves nothing
+	// behind for a daemon that may never own this state dir to sweep.
+	tempDir := strings.TrimSpace(opts.TempDir)
+	cleanup := func() {}
+	if tempDir == "" {
+		var err error
+		if tempDir, err = tempdir.Open(&config.Config{}); err != nil {
+			return nil, fmt.Errorf("prepare the temp dir: %w", err)
+		}
+		if tempDir, err = os.MkdirTemp(tempDir, "review-map-*"); err != nil {
+			return nil, fmt.Errorf("create the review map temp dir: %w", err)
+		}
+		cleanup = func() { _ = os.RemoveAll(tempDir) }
+	} else if tempDir, err = tempdir.Ensure(tempDir); err != nil {
+		return nil, err
+	}
+	defer cleanup()
 	// No model: the plan's prompts do not depend on one for the taskless review ending.
 	plan, err := reviewMapsPlan(repo, base, head, "", ReviewRunOptions{
 		ChunkSize: opts.ChunkSize,
 		FlowMax:   opts.FlowMax,
-		TempDir:   opts.TempDir,
+		TempDir:   tempDir,
 	})
 	if err != nil {
 		return nil, err
