@@ -12,6 +12,7 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/lecstor/clankerbar-cli/internal/config"
@@ -177,7 +178,18 @@ func probeSessionTemp(dir string, size int64) error {
 			f.Close()
 			return werr
 		}
+		if got == 0 {
+			f.Close()
+			return io.ErrShortWrite
+		}
 		written += int64(got)
+	}
+	// Sync before close: on a filesystem with delayed allocation the space
+	// failure can surface at writeback rather than at Write, and a probe that
+	// cannot be flushed has not proven the space exists.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
 	}
 	if err := f.Close(); err != nil {
 		return err
