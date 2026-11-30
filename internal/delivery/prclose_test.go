@@ -432,7 +432,7 @@ func TestIsolatedCloneReadsTheRealRemoteAndTouchesNothingShared(t *testing.T) {
 	later := e.head()
 	before := strings.TrimSpace(run(t, clone, "git", "rev-parse", "refs/remotes/origin/main"))
 
-	v := New(clone, "")
+	v := New(clone, "").WithTempDir(t.TempDir())
 	iso, cleanup, err := v.IsolatedClone(context.Background(), clone, "origin")
 	if err != nil {
 		t.Fatalf("IsolatedClone: %v", err)
@@ -476,5 +476,38 @@ func TestFetchRefUpdatesTheRemoteTrackingRef(t *testing.T) {
 	}
 	if missing, err := v.RemoteTip(context.Background(), clone, "origin", "no-such-branch"); err != nil || missing != "" {
 		t.Errorf("a missing branch should read as empty, got %q / %v", missing, err)
+	}
+}
+
+// CLA-1047: the isolated clone goes in the daemon's scratch dir, and a verifier
+// that names none is refused rather than quietly falling back to $TMPDIR.
+func TestIsolatedCloneUsesTheConfiguredTempDir(t *testing.T) {
+	e := newEnv(t)
+	e.commit("main", "base.txt", "base")
+	e.push("main")
+	clone := filepath.Join(e.root, "fleet")
+	run(t, e.root, "git", "clone", e.remote, clone)
+
+	tempDir := t.TempDir()
+	v := New(clone, "").WithTempDir(tempDir)
+	iso, cleanup, err := v.IsolatedClone(context.Background(), clone, "origin")
+	if err != nil {
+		t.Fatalf("IsolatedClone: %v", err)
+	}
+	defer cleanup()
+	if filepath.Dir(iso) != tempDir {
+		t.Errorf("isolated clone %q is not in the configured temp dir %q", iso, tempDir)
+	}
+}
+
+func TestIsolatedCloneRefusesWithoutATempDir(t *testing.T) {
+	e := newEnv(t)
+	e.commit("main", "base.txt", "base")
+	e.push("main")
+	clone := filepath.Join(e.root, "fleet")
+	run(t, e.root, "git", "clone", e.remote, clone)
+
+	if _, _, err := New(clone, "").IsolatedClone(context.Background(), clone, "origin"); err == nil {
+		t.Fatal("IsolatedClone ran with no temp dir; it must not fall back to os.TempDir")
 	}
 }

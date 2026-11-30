@@ -194,6 +194,33 @@ func (c *Config) SessionEnv(harnessName, slug string) ([]string, error) {
 	return out, nil
 }
 
+// SessionEnvValue resolves ONE variable from the same four-level overlay
+// SessionEnv composes, without running any other entry's command. ok is false
+// when no layer declares name. It exists for `doctor`'s temp-dir probe: that
+// check must see the TMPDIR a session will actually get, and resolving the whole
+// env would run every declared fromCommand a second time.
+func (c *Config) SessionEnvValue(harnessName, slug, name string) (value string, ok bool, err error) {
+	var chosen EnvValue
+	for _, layer := range c.envOverlay(harnessName, slug) {
+		if v, found := layer[name]; found {
+			chosen = v
+			ok = true
+		}
+	}
+	if !ok {
+		return "", false, nil
+	}
+	if chosen.IsCommand() {
+		value, err = resolveEnvValue(name, chosen)
+	} else {
+		value, err = resolveLiteral(chosen.Literal)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("env %s: %w", name, err)
+	}
+	return value, true, nil
+}
+
 // SessionEnvAllowlist returns the inherited-environment allowlist in force for one session:
 // nil/empty means "inherit the daemon's whole environment", which is the unchanged default. An
 // unmatched slug (the single-project case, which reaches here with "") gets the top-level and

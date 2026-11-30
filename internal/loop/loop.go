@@ -374,21 +374,26 @@ func NewMulti(cfg *config.Config, h harness.Adapter, targets []Target) *Driver {
 		waitGrace:           time.Minute,
 		limitBeaconInterval: 5 * time.Minute,
 		startRefusals:       make(map[string]int),
-		newVerifier: func(workdir string, allowUncheckedPR bool) deliveryVerifier {
-			v := delivery.New(workdir, "")
-			if allowUncheckedPR {
-				v.AllowUncheckedPR()
-			}
-			return v
-		},
-		newPROpener: func(workdir string) prEnsurer { return delivery.New(workdir, "") },
-		newSalvager: func(workdir string) workSalvager { return salvage.New(workdir, "") },
-		newAdapter:  harness.Get,
-		probePRBase: ProbeOriginPRBase,
+		newPROpener:         func(workdir string) prEnsurer { return delivery.New(workdir, "") },
+		newSalvager:         func(workdir string) workSalvager { return salvage.New(workdir, "") },
+		newAdapter:          harness.Get,
+		probePRBase:         ProbeOriginPRBase,
 
 		originBranch:    readOriginBranch,
 		prepareWorktree: prepareTaskWorktree,
 		worktreeCheck:   claimWorktreeRefusal,
+	}
+	// Assigned after the literal so the closure can resolve the driver's own
+	// scratch dir lazily: Run opens the state dir after construction.
+	d.newVerifier = func(workdir string, allowUncheckedPR bool) deliveryVerifier {
+		v := delivery.New(workdir, "")
+		if allowUncheckedPR {
+			v.AllowUncheckedPR()
+		}
+		// No WithTempDir here: deliveryVerifier exposes only Verify, and the
+		// close-out that needs an isolated clone is the supervisor's job, which
+		// wires its own scratch dir.
+		return v
 	}
 	d.now = time.Now
 	for i := range d.rcVersions {
