@@ -38,6 +38,9 @@ type tempProbeTarget struct {
 // quota'd /tmp is exactly the failure this check exists to name before a phase
 // dies three seconds after its claim.
 func checkSessionTempDir(cfg *config.Config, e doctorEnv) []check {
+	// A nil seam means a test constructed a partial doctorEnv for another
+	// check; defaultDoctorEnv always wires the real probe, so production never
+	// skips this.
 	if e.tempProbe == nil {
 		return nil
 	}

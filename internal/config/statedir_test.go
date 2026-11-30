@@ -264,22 +264,3 @@ func TestSessionWorkDirsAreAbsoluteAndCoverEveryProject(t *testing.T) {
 		t.Errorf("SessionWorkDirs() with no projects = %v, want [%s]", got, top)
 	}
 }
-
-// The daemon's scratch directory is a child of the state dir (CLA-1047), so it
-// is on the same volume as the transcripts and outside every session workdir.
-func TestTempDirIsUnderTheStateDir(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	c := &Config{WorkDir: t.TempDir()}
-
-	got, err := c.TempDir()
-	if err != nil {
-		t.Fatalf("TempDir: %v", err)
-	}
-	stateDir := resolve(t, c)
-	if want := filepath.Join(stateDir, "tmp"); got != want {
-		t.Errorf("TempDir = %q, want %q", got, want)
-	}
-	if filepath.Dir(got) != stateDir {
-		t.Errorf("TempDir %q is not directly under the state dir %q", got, stateDir)
-	}
-}

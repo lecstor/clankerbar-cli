@@ -36,18 +36,6 @@ func (c *Config) ResolveStateDir() (string, error) {
 	return filepath.Join(home, "clankerbar", "loop", stateSlug(abs)), nil
 }
 
-// TempDir is the daemon's scratch directory, `<state dir>/tmp` (CLA-1047). The
-// daemon writes every os.CreateTemp/os.MkdirTemp here rather than $TMPDIR, whose
-// size and quota it neither owns nor can see. The directory is created and
-// verified by statedir.Dir.TempDir; this only resolves where it lives.
-func (c *Config) TempDir() (string, error) {
-	dir, err := c.ResolveStateDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "tmp"), nil
-}
-
 // LegacyStateDir is the pre-CLA-259 `<workdir>/.clankerbar-loop`, returned only when it still
 // exists on disk AND is not where we are actually writing.
 func (c *Config) LegacyStateDir() string {

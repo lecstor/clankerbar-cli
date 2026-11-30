@@ -69,7 +69,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -534,7 +533,7 @@ func Supervise(ctx context.Context, o Options) error {
 	// CLA-1047: the close-out's isolated clones are supervisor scratch. Prepare
 	// the directory at startup and clear a crashed predecessor's leftovers before
 	// the first close-out pass can need it.
-	if dir, err := tempdir.Sweep(filepath.Join(d.cacheDir, "tmp")); err != nil {
+	if dir, err := tempdir.Sweep(d.tempDirPath()); err != nil {
 		log.Printf("supervise: no usable scratch dir under %s (%v) - close-outs will refuse rather than write to $TMPDIR", d.cacheDir, err)
 	} else {
 		log.Printf("supervise: scratch in %s", dir)

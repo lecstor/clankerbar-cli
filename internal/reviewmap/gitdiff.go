@@ -19,7 +19,8 @@ type Range struct {
 	// TempDir is where Diff writes the git attributes file. It is required and
 	// deliberately not a fallback to os.TempDir: the daemon must keep its
 	// scratch under its own state dir, because $TMPDIR may be a small tmpfs
-	// with a per-user quota that fails a review at this seam (CLA-1047).
+	// with a per-user quota that fails a review at this seam (CLA-1047). The
+	// daemon passes <state dir>/tmp (statedir.Dir.TempDir).
 	TempDir string
 }
 
@@ -60,7 +61,7 @@ func Diff(r Range) (string, error) {
 // repository — and returns its path with the function that removes it.
 func goAttributesFile(dir string) (string, func(), error) {
 	if strings.TrimSpace(dir) == "" {
-		return "", nil, errors.New("reviewmap diff: no temp dir: the caller must pass the daemon's scratch directory (config.TempDir), not rely on os.TempDir")
+		return "", nil, errors.New("reviewmap diff: no temp dir: the caller must pass the daemon's scratch directory (statedir.Dir.TempDir), not rely on os.TempDir")
 	}
 	f, err := os.CreateTemp(dir, "reviewmap-attrs-*")
 	if err != nil {

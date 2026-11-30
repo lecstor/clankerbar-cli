@@ -28,16 +28,35 @@ var implicitTempCalls = map[string]bool{
 	"os.TempDir":    true,
 }
 
-// tempCallExemptions are files that are not daemon-side. internal/teststate is
-// the test binary's own isolation helper: it must create a fresh directory
-// OUTSIDE the state home before it can point XDG_STATE_HOME at one, so $TMPDIR
-// is the correct base there.
-var tempCallExemptions = map[string]string{
-	filepath.Join("internal", "teststate", "teststate.go"): "test-only isolation helper: it creates the fake state home before overriding TMPDIR",
-	filepath.Join("internal", "cli", "doctor_tempdir.go"):  "doctor's subject IS the temp dir a session gets; it must name os.TempDir to probe it",
+// tempCallExemption is a file that may use some of the implicit forms, and why.
+type tempCallExemption struct {
+	reason string
+	allow  map[string]bool
+}
+
+// tempCallExemptions are files that are not daemon-side, or whose SUBJECT is the
+// host temp dir. internal/teststate is the test binary's own isolation helper: it
+// must create a fresh directory OUTSIDE the state home before it can point
+// XDG_STATE_HOME at one, so $TMPDIR is the correct base there. doctor_tempdir
+// probes the dir a session gets, so it must be able to name os.TempDir — but it
+// still may not create a file implicitly there.
+var tempCallExemptions = map[string]tempCallExemption{
+	filepath.Join("internal", "teststate", "teststate.go"): {
+		reason: "test-only isolation helper: it creates the fake state home before overriding TMPDIR",
+		allow:  map[string]bool{"os.CreateTemp": true, "os.MkdirTemp": true, "os.TempDir": true},
+	},
+	filepath.Join("internal", "cli", "doctor_tempdir.go"): {
+		reason: "doctor's subject IS the temp dir a session gets; it names os.TempDir to probe it, but never writes to an implicit one",
+		allow:  map[string]bool{"os.TempDir": true},
+	},
 }
 
 func TestDaemonTempCallsNeverReachTMPDIRImplicitly(t *testing.T) {
+	for rel, ex := range tempCallExemptions {
+		if ex.reason == "" {
+			t.Errorf("exemption %s has no recorded reason", rel)
+		}
+	}
 	root := moduleRoot(t)
 	var violations []string
 	for _, tree := range []string{"internal", "cmd"} {
@@ -53,10 +72,11 @@ func TestDaemonTempCallsNeverReachTMPDIRImplicitly(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, exempt := tempCallExemptions[rel]; exempt {
-				return nil
+			allow := map[string]bool{}
+			if ex, exempt := tempCallExemptions[rel]; exempt {
+				allow = ex.allow
 			}
-			violations = append(violations, scanFile(t, path, rel)...)
+			violations = append(violations, scanFile(t, path, rel, allow)...)
 			return nil
 		})
 		if err != nil {
@@ -71,7 +91,7 @@ func TestDaemonTempCallsNeverReachTMPDIRImplicitly(t *testing.T) {
 }
 
 // scanFile reports each offending call in one file as "path:line: why".
-func scanFile(t *testing.T, path, rel string) []string {
+func scanFile(t *testing.T, path, rel string, allow map[string]bool) []string {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, nil, 0)
@@ -93,7 +113,7 @@ func scanFile(t *testing.T, path, rel string) []string {
 			return true
 		}
 		name := "os." + sel.Sel.Name
-		if !implicitTempCalls[name] {
+		if !implicitTempCalls[name] || allow[name] {
 			return true
 		}
 		why := ""
