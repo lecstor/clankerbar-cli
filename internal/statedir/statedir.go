@@ -81,7 +81,8 @@ const sentinelName = ".clankerbar-statedir"
 
 const sentinelBody = "clankerbar loop state dir: iteration transcripts, the daemon's own\n" +
 	"log (daemon.log), and control markers (STOP/HALT/RESTART/RESTART_NOW/RELOAD),\n" +
-	"plus the supervisor's generated instance config (materialized.json).\n" +
+	"the daemon's scratch directory (tmp/), plus the supervisor's generated\n" +
+	"instance config (materialized.json).\n" +
 	"Created and owned by clankerbar; safe to delete while no loop is running.\n"
 
 // MaterializedConfigName is the generated effective config the fleet
@@ -115,6 +116,13 @@ const WaitingName = "WAITING"
 // a state dir holding one is still ours — and because it sits beside the
 // iteration logs it can be joined to.
 const DaemonLogName = "daemon.log"
+
+// TempDirName is the daemon's scratch directory inside the state dir (CLA-1047).
+// Everything the daemon creates with os.CreateTemp/os.MkdirTemp goes here rather
+// than $TMPDIR: a host whose /tmp is a small tmpfs with a per-user quota can then
+// no longer fail a phase at a seam the session never touches. It is swept at each
+// iteration boundary, so a crashed phase's leftovers last one drain at most.
+const TempDirName = "tmp"
 
 // maxMarkerBytes caps a control-marker read. A marker holds a one-line reason;
 // the cap stops a large or endless file (a fifo, /dev/zero, a log someone
@@ -471,6 +479,57 @@ func (d *Dir) Path() string { return d.path }
 // Close releases the directory handle.
 func (d *Dir) Close() error { return d.root.Close() }
 
+// TempDir returns <state dir>/tmp, creating it 0700 when it is missing. It is
+// the ONLY directory the daemon's own temporary files may live in: os.CreateTemp
+// and os.MkdirTemp default to $TMPDIR, which may be a small or quota'd tmpfs that
+// the daemon shares with every other process on the host (CLA-1047).
+//
+// The name is created through the state dir's root handle, so a symlink planted
+// at it is refused rather than followed out of the directory. An existing
+// non-directory is refused too: the callers write arbitrary scratch files here,
+// and os.CreateTemp against a regular file would produce errors that name neither
+// the state dir nor the cause.
+func (d *Dir) TempDir() (string, error) {
+	fi, err := d.root.Lstat(TempDirName)
+	switch {
+	case err == nil:
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s is a symlink - refusing: the daemon's temporary files must stay inside the state dir", filepath.Join(d.path, TempDirName))
+		}
+		if !fi.IsDir() {
+			return "", fmt.Errorf("%s is not a directory", filepath.Join(d.path, TempDirName))
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// Mkdir through the root, not MkdirAll on the path: the root refuses a
+		// resolution that leaves the state dir, and the final component cannot be
+		// an existing symlink because the Lstat above saw it absent.
+		if err := d.root.Mkdir(TempDirName, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("create %s: %w", filepath.Join(d.path, TempDirName), err)
+		}
+	default:
+		return "", fmt.Errorf("%s: %w", filepath.Join(d.path, TempDirName), err)
+	}
+	return filepath.Join(d.path, TempDirName), nil
+}
+
+// SweepTemp removes everything inside <state dir>/tmp, then recreates the
+// directory 0700. The daemon calls it at the end of every drain, so a phase that
+// crashed or was killed mid-session cannot leave worktrees or clone halves
+// accumulating until someone notices the disk.
+//
+// The directory itself is replaced rather than walked: RemoveAll on the name
+// removes a planted symlink as a link (never its target), then Mkdir gives the
+// next drain a clean 0700 directory without inheriting another process's mode.
+func (d *Dir) SweepTemp() error {
+	if err := d.root.RemoveAll(TempDirName); err != nil {
+		return fmt.Errorf("sweep %s: %w", filepath.Join(d.path, TempDirName), err)
+	}
+	if err := d.root.Mkdir(TempDirName, 0o700); err != nil {
+		return fmt.Errorf("recreate %s: %w", filepath.Join(d.path, TempDirName), err)
+	}
+	return nil
+}
+
 // Create makes a NEW file called name inside the directory, 0600, and fails if
 // anything is already there.
 //
@@ -682,6 +741,10 @@ func (d *Dir) isOurArtifact(name string) bool {
 		// The outstanding blocking ask (CLA-535). A daemon restarted while waiting
 		// must still know which task the summary's open-question count refers to.
 		name == WaitingName, name == WaitingName+".tmp",
+		// The daemon's scratch area (CLA-1047). A crashed run leaves it behind
+		// like any other artifact here, and the next Open must adopt the
+		// directory rather than refuse it.
+		name == TempDirName,
 		// The daemon's own log and its rotated siblings (CLA-701). A pre-sentinel
 		// state dir holding one is still ours, and `doctor` opens the same
 		// directory a daemon writes it into.

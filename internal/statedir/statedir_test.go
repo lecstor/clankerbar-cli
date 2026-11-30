@@ -912,3 +912,97 @@ func TestWriteFileAtomic_ReplacesAStaleTemporary(t *testing.T) {
 		t.Fatalf("read back = %q", b)
 	}
 }
+
+// --- daemon scratch (CLA-1047) ------------------------------------------------
+
+// TempDir creates <state dir>/tmp 0700 and returns its absolute path. The daemon
+// writes every os.CreateTemp/os.MkdirTemp here instead of $TMPDIR.
+func TestTempDirCreatesOwnerOnlyScratch(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+
+	got, err := d.TempDir()
+	if err != nil {
+		t.Fatalf("TempDir: %v", err)
+	}
+	if want := filepath.Join(path, TempDirName); got != want {
+		t.Errorf("TempDir = %q, want %q", got, want)
+	}
+	fi, err := os.Lstat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("scratch dir is %v mode %04o, want a 0700 directory", fi.Mode().Type(), fi.Mode().Perm())
+	}
+	// Idempotent: a second call on an existing scratch dir is fine.
+	if again, err := d.TempDir(); err != nil || again != got {
+		t.Errorf("second TempDir = %q, %v; want %q, nil", again, err, got)
+	}
+}
+
+// A symlink at tmp must be refused, not followed: a session with write access
+// to the state dir (the warned-about in-workdir layout) could otherwise point
+// the daemon's scratch at a tree it does not own.
+func TestTempDirRefusesAPlantedSymlink(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(path, TempDirName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.TempDir(); err == nil {
+		t.Fatal("TempDir followed a planted symlink")
+	}
+	if _, err := os.Lstat(target); err != nil {
+		t.Errorf("the symlink target was touched: %v", err)
+	}
+}
+
+// A regular file at tmp is refused rather than written through.
+func TestTempDirRefusesANonDirectory(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	if err := os.WriteFile(filepath.Join(path, TempDirName), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.TempDir(); err == nil {
+		t.Fatal("TempDir accepted a regular file at the scratch name")
+	}
+}
+
+// SweepTemp removes a crashed phase's leftovers and leaves a fresh 0700
+// directory, so the next drain starts clean.
+func TestSweepTempRemovesEverythingAndRecreates(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	dir, err := d.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "clankerbar-review-nested", "worktree"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "reviewmap-attrs-123"), []byte("attrs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.SweepTemp(); err != nil {
+		t.Fatalf("SweepTemp: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("scratch dir missing after sweep: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("scratch dir still holds %d entries after sweep", len(entries))
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Errorf("recreated scratch dir mode = %04o, want 0700", fi.Mode().Perm())
+	}
+}
