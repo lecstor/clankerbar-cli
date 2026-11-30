@@ -977,3 +977,36 @@ func TestMapsSessionPlanFor_EmbedsTheHunkFromTheDiff(t *testing.T) {
 		}
 	}
 }
+
+// TestMapsSessionPlanFor_IgnoresAnUnusableTMPDIR pins the class fix from the
+// other end (CLA-1047): the daemon builds its map from <state dir>/tmp, so a
+// host TMPDIR whose parent does not exist — a stand-in for a quota'd tmpfs —
+// cannot kill the review before its session starts.
+func TestMapsSessionPlanFor_IgnoresAnUnusableTMPDIR(t *testing.T) {
+	repo, base, tip := mapsRepo(t)
+	// Resolve the hostile path BEFORE Setenv: t.TempDir() itself consults TMPDIR.
+	bad := filepath.Join(t.TempDir(), "no-such-tmpdir")
+	t.Setenv("TMPDIR", bad)
+
+	ph := config.Phase{
+		Name:         config.ReviewPhaseName,
+		Prompt:       config.ReviewOnlyBrief(),
+		ReviewMethod: config.ReviewMethodMapsSession,
+		MapsSession:  &config.MapsSessionOptions{ChunkSize: 25},
+	}
+	r := &phaseRun{
+		d:      &Driver{cfg: &config.Config{WorkDir: repo}},
+		ph:     ph,
+		shape:  phaseShape{captured: ph},
+		opts:   phaseRunOpts{taskDir: repo, runner: &runnerBriefing{baseSHA: base}},
+		prev:   &harness.Result{Claim: harness.Claim{TaskID: "t-1", RunID: "r-1"}, CheckpointTip: tip},
+		prBase: "main",
+	}
+	plan, err := r.mapsSessionPlanFor(&phaseAttempt{inv: harness.Invocation{WorkDir: repo}})
+	if err != nil {
+		t.Fatalf("mapsSessionPlanFor with an unusable TMPDIR: %v", err)
+	}
+	if plan == nil || !strings.Contains(plan.section, "M1. a.ts:") {
+		t.Fatalf("plan = %+v, want the fixture's change map", plan)
+	}
+}

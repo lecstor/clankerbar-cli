@@ -116,7 +116,7 @@ func sessionTempDir(cfg *config.Config, harnessName, slug, goos string) (dir, so
 	} else if ok && v != "" {
 		return v, "TMPDIR declared in the session env", nil
 	}
-	if allow := cfg.SessionEnvAllowlist(harnessName, slug); len(allow) == 0 || containsName(allow, "TMPDIR") {
+	if allow := cfg.SessionEnvAllowlist(harnessName, slug); len(allow) == 0 || contains(allow, "TMPDIR") {
 		return os.TempDir(), "inherited from the daemon's environment", nil
 	}
 	return platformTempDir(goos), "the platform default (the session env allowlist filters TMPDIR out)", nil
@@ -140,18 +140,6 @@ func sessionTempScope(slug, harnessName string, projects, harnesses int) string 
 		out += ":" + p
 	}
 	return out
-}
-
-// containsName reports whether names holds want. Local, small, and deliberately
-// not shared with doctor_sessionenv.go's contains: the two checks read different
-// lists and should be free to diverge.
-func containsName(names []string, want string) bool {
-	for _, n := range names {
-		if n == want {
-			return true
-		}
-	}
-	return false
 }
 
 // platformTempDir is os.TempDir with TMPDIR excluded: on unix that is /tmp, the

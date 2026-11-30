@@ -490,26 +490,28 @@ func (d *Dir) Close() error { return d.root.Close() }
 // and os.CreateTemp against a regular file would produce errors that name neither
 // the state dir nor the cause.
 func (d *Dir) TempDir() (string, error) {
+	path := filepath.Join(d.path, TempDirName)
 	fi, err := d.root.Lstat(TempDirName)
-	switch {
-	case err == nil:
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%s is a symlink - refusing: the daemon's temporary files must stay inside the state dir", filepath.Join(d.path, TempDirName))
-		}
-		if !fi.IsDir() {
-			return "", fmt.Errorf("%s is not a directory", filepath.Join(d.path, TempDirName))
-		}
-	case errors.Is(err, os.ErrNotExist):
+	if errors.Is(err, os.ErrNotExist) {
 		// Mkdir through the root, not MkdirAll on the path: the root refuses a
-		// resolution that leaves the state dir, and the final component cannot be
-		// an existing symlink because the Lstat above saw it absent.
+		// resolution that leaves the state dir.
 		if err := d.root.Mkdir(TempDirName, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("create %s: %w", filepath.Join(d.path, TempDirName), err)
+			return "", fmt.Errorf("create %s: %w", path, err)
 		}
-	default:
-		return "", fmt.Errorf("%s: %w", filepath.Join(d.path, TempDirName), err)
+		// Re-stat rather than trusting a successful Mkdir: another process may
+		// have won the race with something other than a directory.
+		fi, err = d.root.Lstat(TempDirName)
 	}
-	return filepath.Join(d.path, TempDirName), nil
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%s is a symlink - refusing: the daemon's temporary files must stay inside the state dir", path)
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", path)
+	}
+	return path, nil
 }
 
 // SweepTemp removes everything inside <state dir>/tmp, then recreates the

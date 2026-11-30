@@ -166,6 +166,9 @@ func RunReview(ctx context.Context, opts ReviewRunOptions) (*ReviewRunReport, er
 	if err != nil {
 		return nil, fmt.Errorf("create the review worktree: %w", err)
 	}
+	// removeReviewWorktree removes wt, not root; left behind it would be an
+	// empty directory per standalone review until the daemon's next sweep.
+	defer func() { _ = os.RemoveAll(root) }()
 	wt := filepath.Join(root, "worktree")
 	if out, err := reviewGit(repo, "worktree", "add", "--detach", wt, head); err != nil {
 		os.RemoveAll(root)

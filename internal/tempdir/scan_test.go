@@ -34,7 +34,7 @@ var implicitTempCalls = map[string]bool{
 // is the correct base there.
 var tempCallExemptions = map[string]string{
 	filepath.Join("internal", "teststate", "teststate.go"): "test-only isolation helper: it creates the fake state home before overriding TMPDIR",
-	filepath.Join("internal", "cli", "doctor_tempdir.go"):   "doctor's subject IS the temp dir a session gets; it must name os.TempDir to probe it",
+	filepath.Join("internal", "cli", "doctor_tempdir.go"):  "doctor's subject IS the temp dir a session gets; it must name os.TempDir to probe it",
 }
 
 func TestDaemonTempCallsNeverReachTMPDIRImplicitly(t *testing.T) {
