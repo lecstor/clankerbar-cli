@@ -35,6 +35,14 @@ func (d *Driver) Run(ctx context.Context) (runErr error) {
 			d.state = nil
 		}()
 	}
+	// CLA-1047: the daemon's own temporary files live under the state dir, not
+	// $TMPDIR. Create the scratch dir up front and clear a crashed run's
+	// leftovers before the first phase can need it.
+	if err := d.prepareTempDir(); err != nil {
+		return err
+	}
+	// The exit sweep runs before the state dir is closed (defers are LIFO).
+	defer d.sweepTemp()
 	d.clearStaleLimitStop()
 	// Belt and braces on the way out.
 	defer func() { d.sweepPendingStop(runErr) }()
@@ -125,6 +133,10 @@ func (d *Driver) Run(ctx context.Context) (runErr error) {
 		d.noteTargetStart(d.cursor)
 		tokens, _, handoffs, stop, err := d.drainPhases(runCtx, drains, d.cursor, target,
 			spend{start: start, ti: d.cursor})
+		// CLA-1047: every phase of this drain is over, so nothing it wrote is
+		// still in use. Clearing here keeps a killed phase's worktree or clone
+		// half from accumulating across drains.
+		d.sweepTemp()
 		// The drain's spend is already in the target's ledger: charge() books it as each session's result
 		// is counted, which is what lets the mid-drain checks and this between-iterations sweep read the
 		// same live account.

@@ -242,6 +242,11 @@ type Verifier struct {
 	// (prcreate.go). A field so a test can shrink it; New fills the production
 	// value.
 	prCreateBackoff time.Duration
+
+	// tempDir is where IsolatedClone creates its throwaway clone. Empty is an
+	// error rather than an implicit os.TempDir: the daemon sets this to its own
+	// state-dir scratch area (CLA-1047).
+	tempDir string
 }
 
 // prCreateRetryBackoff is the production wait between the first create attempt

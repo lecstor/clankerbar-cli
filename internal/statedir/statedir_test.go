@@ -511,6 +511,42 @@ func TestOpenRefusesADirectoryThatIsNotAStateDir(t *testing.T) {
 	}
 }
 
+// The scratch directory's name is clankerbar-specific for exactly this reason:
+// the adoption gate counts a name we write as evidence the directory is ours, and
+// a generic `tmp` is what a foreign directory could plausibly hold. Before the
+// rename, a misconfigured `state_dir` holding only `tmp/` was adopted (mode and
+// .gitignore rewritten) and the first daemon start then deleted the operator's
+// `tmp/` via SweepTemp.
+func TestOpenRefusesADirectoryHoldingOnlyAForeignTmp(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "service")
+	if err := os.MkdirAll(filepath.Join(dir, "tmp", "in-flight"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	precious := filepath.Join(dir, "tmp", "in-flight", "upload.part")
+	if err := os.WriteFile(precious, []byte("operator data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Open(dir)
+	if err == nil {
+		t.Fatal("Open adopted a foreign directory holding only tmp/: want a refusal")
+	}
+	if !strings.Contains(err.Error(), "tmp") {
+		t.Errorf("error should name the foreign tmp, got %v", err)
+	}
+	if b, err := os.ReadFile(precious); err != nil || string(b) != "operator data" {
+		t.Errorf("the foreign tmp was modified: %q, %v", b, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, sentinelName)); !os.IsNotExist(err) {
+		t.Error("a sentinel was written into a directory we refused")
+	}
+	if fi, err := os.Lstat(dir); err != nil {
+		t.Fatal(err)
+	} else if os.Geteuid() != 0 && fi.Mode().Perm() != 0o755 {
+		t.Errorf("directory mode was changed: got %04o, want 0755", fi.Mode().Perm())
+	}
+}
+
 // The marker that makes the next run's adoption check a one-line answer.
 func TestOpenWritesTheSentinel(t *testing.T) {
 	path := tempStateDir(t)
@@ -910,5 +946,168 @@ func TestWriteFileAtomic_ReplacesAStaleTemporary(t *testing.T) {
 	}
 	if b, _ := d.ReadFile("CURRENT_CLAIM"); string(b) != "fresh\n" {
 		t.Fatalf("read back = %q", b)
+	}
+}
+
+// --- daemon scratch (CLA-1047) ------------------------------------------------
+
+// TempDir creates <state dir>/tmp 0700 and returns its absolute path. The daemon
+// writes every os.CreateTemp/os.MkdirTemp here instead of $TMPDIR.
+func TestTempDirCreatesOwnerOnlyScratch(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+
+	got, err := d.TempDir()
+	if err != nil {
+		t.Fatalf("TempDir: %v", err)
+	}
+	if want := filepath.Join(path, TempDirName); got != want {
+		t.Errorf("TempDir = %q, want %q", got, want)
+	}
+	fi, err := os.Lstat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("scratch dir is %v mode %04o, want a 0700 directory", fi.Mode().Type(), fi.Mode().Perm())
+	}
+	// Idempotent: a second call on an existing scratch dir is fine.
+	if again, err := d.TempDir(); err != nil || again != got {
+		t.Errorf("second TempDir = %q, %v; want %q, nil", again, err, got)
+	}
+}
+
+// A symlink at tmp must be refused, not followed: a session with write access
+// to the state dir (the warned-about in-workdir layout) could otherwise point
+// the daemon's scratch at a tree it does not own.
+func TestTempDirRefusesAPlantedSymlink(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(path, TempDirName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.TempDir(); err == nil {
+		t.Fatal("TempDir followed a planted symlink")
+	}
+	if _, err := os.Lstat(target); err != nil {
+		t.Errorf("the symlink target was touched: %v", err)
+	}
+}
+
+// A regular file at the scratch root is refused rather than written through.
+func TestTempDirRefusesANonDirectory(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	if err := os.WriteFile(filepath.Join(path, TempDirName), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.TempDir(); err == nil {
+		t.Fatal("TempDir accepted a regular file at the scratch name")
+	}
+}
+
+// DaemonTempDir is the subtree the per-drain sweep owns, under the scratch root
+// the CLI commands use.
+func TestDaemonTempDirIsUnderTheScratchRoot(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+
+	got, err := d.DaemonTempDir()
+	if err != nil {
+		t.Fatalf("DaemonTempDir: %v", err)
+	}
+	if want := filepath.Join(path, TempDirName, DaemonTempName); got != want {
+		t.Errorf("DaemonTempDir = %q, want %q", got, want)
+	}
+	fi, err := os.Lstat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("daemon scratch is %v mode %04o, want a 0700 directory", fi.Mode().Type(), fi.Mode().Perm())
+	}
+}
+
+// A symlink at the daemon subtree is refused too, not followed out of the state
+// dir.
+func TestDaemonTempDirRefusesAPlantedSymlink(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	if _, err := d.TempDir(); err != nil {
+		t.Fatalf("TempDir: %v", err)
+	}
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(path, TempDirName, DaemonTempName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.DaemonTempDir(); err == nil {
+		t.Fatal("DaemonTempDir followed a planted symlink")
+	}
+	if _, err := os.Lstat(target); err != nil {
+		t.Errorf("the symlink target was touched: %v", err)
+	}
+}
+
+// SweepTemp removes a crashed phase's leftovers from the daemon subtree and
+// leaves a fresh 0700 directory, so the next drain starts clean.
+func TestSweepTempRemovesEverythingAndRecreates(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	dir, err := d.DaemonTempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "clankerbar-review-nested", "worktree"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "reviewmap-attrs-123"), []byte("attrs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.SweepTemp(); err != nil {
+		t.Fatalf("SweepTemp: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("scratch dir missing after sweep: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("scratch dir still holds %d entries after sweep", len(entries))
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Errorf("recreated scratch dir mode = %04o, want 0700", fi.Mode().Perm())
+	}
+}
+
+// The daemon's per-drain sweep must not delete a standalone CLI command's
+// checkout: `clankerbar review run` and a daemon can share one state dir.
+func TestSweepTempLeavesTheScratchRootAlone(t *testing.T) {
+	path := tempStateDir(t)
+	d := mustOpen(t, path)
+	root, err := d.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(root, "clanker-review-checkout")
+	if err := os.MkdirAll(cli, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cli, "attributes"), []byte("attrs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.SweepTemp(); err != nil {
+		t.Fatalf("SweepTemp: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(cli, "attributes")); err != nil {
+		t.Errorf("the sweep removed a CLI command's scratch: %v", err)
 	}
 }

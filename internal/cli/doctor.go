@@ -80,6 +80,11 @@ type doctorEnv struct {
 	runEnvCmd func(ctx context.Context, command string) (string, error)
 	envPath   func(path string) error
 
+	// The session temp-dir check's seam (CLA-1047): write size real bytes into
+	// dir and remove them. Production is probeSessionTemp; tests substitute a
+	// cheap fake except where they exercise the real write.
+	tempProbe func(dir string, size int64) error
+
 	// The fleet check's one seam: the harmless empty-body probe of the report endpoint. Production is
 	// fleet.Probe; tests substitute statuses.
 	fleetProbe func(ctx context.Context, endpoint, apiKey string) error
@@ -128,6 +133,7 @@ func defaultDoctorEnv() doctorEnv {
 			return config.RunEnvCommand(command)
 		},
 		envPath:             config.VerifyEnvFilePath,
+		tempProbe:           probeSessionTemp,
 		fleetProbe:          fleet.Probe,
 		newRCfgAPI:          plane.NewRunConfigAPI,
 		opencodeCredentials: sqliteOpencodeCredentials,
@@ -246,6 +252,7 @@ func doctorChecks(ctx context.Context, cfg *config.Config, e doctorEnv) []check 
 	checks = append(checks, checkRepos(cfg)...)
 	checks = append(checks, checkSessionEnv(ctx, cfg, e)...)
 	checks = append(checks, checkSessionEnvAllowlist(cfg)...)
+	checks = append(checks, checkSessionTempDir(cfg, e)...)
 	checks = append(checks, checkTokenSources(cfg)...)
 	checks = append(checks, checkBacklog(ctx, cfg, e)...)
 	checks = append(checks, checkFleets(ctx, cfg, e)...)
@@ -254,6 +261,7 @@ func doctorChecks(ctx context.Context, cfg *config.Config, e doctorEnv) []check 
 	checks = append(checks, checkPlanner(ctx, cfg, e)...)
 	checks = append(checks, checkDeployLags(ctx, cfg, e)...)
 	checks = append(checks, checkStateDir(cfg))
+	checks = append(checks, checkDaemonScratch(cfg, e)...)
 	checks = append(checks, checkSessions(cfg)...)
 	checks = append(checks, checkSessionPriority(cfg, e))
 	checks = append(checks, checkStranded(ctx, cfg, e))

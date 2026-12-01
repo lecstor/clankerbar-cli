@@ -111,7 +111,11 @@ func (r *phaseRun) mapsSessionPlanFor(at *phaseAttempt) (*mapsSessionPlan, error
 			return nil, fmt.Errorf("review_method maps-session needs the worktree at the reviewed tip %s, but it is at %s: the flow map's git grep reads the checked-out tree, so a map built here would list uses from the wrong revision", head, at)
 		}
 	}
-	rng := reviewmap.Range{Repo: repo, Base: base, Head: head}
+	tempDir, err := r.d.tempDir()
+	if err != nil {
+		return nil, fmt.Errorf("review_method maps-session needs the daemon's temp dir: %w", err)
+	}
+	rng := reviewmap.Range{Repo: repo, Base: base, Head: head, TempDir: tempDir}
 	diff, err := reviewmap.Diff(rng)
 	if err != nil {
 		return nil, fmt.Errorf("review_method maps-session could not read the change: %w", err)

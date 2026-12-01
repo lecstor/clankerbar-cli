@@ -267,7 +267,7 @@ func TestGoHeaderReceiver(t *testing.T) {
 // diffHead diffs base..HEAD in r with the Go-aware helper.
 func diffHead(t *testing.T, r *testRepo, base string) string {
 	t.Helper()
-	diff, err := Diff(Range{Repo: r.dir, Base: base, Head: "HEAD"})
+	diff, err := Diff(Range{Repo: r.dir, Base: base, Head: "HEAD", TempDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Diff() error: %v", err)
 	}
@@ -593,7 +593,7 @@ func TestDiffBadRevision(t *testing.T) {
 	r.write("a.go", "package demo\n")
 	r.commit("base")
 
-	if _, err := Diff(Range{Repo: r.dir, Base: "no-such-revision", Head: "HEAD"}); err == nil {
+	if _, err := Diff(Range{Repo: r.dir, Base: "no-such-revision", Head: "HEAD", TempDir: t.TempDir()}); err == nil {
 		t.Fatal("Diff() error = nil, want a bad-revision failure")
 	}
 }
@@ -604,11 +604,15 @@ func TestGoAttributesFile(t *testing.T) {
 	r.write("a.go", "package demo\n")
 	r.commit("base")
 
-	name, cleanup, err := goAttributesFile()
+	dir := t.TempDir()
+	name, cleanup, err := goAttributesFile(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
+	if filepath.Dir(name) != dir {
+		t.Errorf("attributes file %q is not in the temp dir %q", name, dir)
+	}
 
 	content, err := os.ReadFile(name)
 	if err != nil {
@@ -632,7 +636,7 @@ func TestDiffRepoAttributesWin(t *testing.T) {
 	r.write(".gitattributes", "*.go diff=custom\n")
 	r.commit("base")
 
-	name, cleanup, err := goAttributesFile()
+	name, cleanup, err := goAttributesFile(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,5 +645,41 @@ func TestDiffRepoAttributesWin(t *testing.T) {
 	got := r.git("-c", "core.attributesFile="+name, "check-attr", "diff", "--", "a.go")
 	if want := "a.go: diff: custom"; got != want {
 		t.Errorf("check-attr = %q, want %q (repo attributes must win)", got, want)
+	}
+}
+
+// TestDiffIgnoresTMPDIR pins CLA-1047: the attributes file goes where the
+// caller says, never $TMPDIR. A daemon whose host has a small or quota'd tmpfs
+// still builds its maps, and a phase cannot die at this seam.
+func TestDiffIgnoresTMPDIR(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.go", "package demo\n\nfunc A() {}\n")
+	r.commit("base")
+	base := r.git("rev-parse", "HEAD")
+	r.write("a.go", "package demo\n\nfunc A() {}\n\nfunc B() {}\n")
+	r.commit("head")
+
+	// A path whose parent does not exist: os.CreateTemp fails there whatever
+	// uid the test runs as, so the assertion is not vacuous under root.
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "no-such-tmpdir"))
+
+	diff, err := Diff(Range{Repo: r.dir, Base: base, Head: "HEAD", TempDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Diff with an unusable TMPDIR: %v", err)
+	}
+	if !strings.Contains(diff, "+func B() {}") {
+		t.Errorf("Diff did not return the change: %q", diff)
+	}
+}
+
+// A caller that names no temp dir is refused rather than silently falling back
+// to $TMPDIR: the fallback is exactly the irrelevant host state CLA-1047 removes.
+func TestDiffRequiresATempDir(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.go", "package demo\n")
+	r.commit("base")
+
+	if _, err := Diff(Range{Repo: r.dir, Base: "HEAD", Head: "HEAD"}); err == nil {
+		t.Fatal("Diff accepted an empty TempDir; it must name the daemon's scratch dir")
 	}
 }

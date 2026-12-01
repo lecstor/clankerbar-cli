@@ -69,6 +69,10 @@ func okEnv() doctorEnv {
 		probePRGate: func(context.Context, string, []string) (delivery.PRProbe, error) {
 			return delivery.PRProbe{}, delivery.ErrNoPRProbeTarget
 		},
+		// The session temp-dir probe (CLA-1047) writes 64 MiB in production.
+		// Most doctor tests only care that the check exists; the ones that
+		// exercise the write install the real probe or a failing fake.
+		tempProbe: func(string, int64) error { return nil },
 	}
 }
 

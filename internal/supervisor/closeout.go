@@ -805,10 +805,22 @@ func (d *Supervisor) closeOutFor(cfg *config.Config, project string) plane.Close
 // 30 seconds in production, which no test can wait out, and its gh binary is the
 // package's own test seam.
 func (d *Supervisor) closeOutVerifier(dir string) *delivery.Verifier {
+	v := delivery.New(dir, "")
 	if d.o.CloseOutVerifier != nil {
-		return d.o.CloseOutVerifier(dir)
+		v = d.o.CloseOutVerifier(dir)
 	}
-	return delivery.New(dir, "")
+	// CLA-1047: the isolated clone is the supervisor's scratch, so it lives
+	// under the supervisor's own state dir rather than $TMPDIR. A failure here
+	// leaves the verifier without one; IsolatedClone then refuses with the
+	// reason instead of writing to a host path the supervisor does not own.
+	// Applied to a hook-supplied verifier too, so a test's fake gh and poll
+	// window share the same real scratch discipline.
+	if t, err := d.tempDir(); err == nil {
+		v.WithTempDir(t)
+	} else {
+		log.Printf("supervise: close-out has no temp dir: %v", err)
+	}
+	return v
 }
 
 // closeOutRepoDir resolves the checkout the close-out works a task's repo in. Two
