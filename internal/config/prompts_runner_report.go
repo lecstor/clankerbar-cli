@@ -87,7 +87,8 @@ var runnerVerifyReportFields = "verdict (\"pass\" when this round raises no new 
 	", notes (why any finding is still open, and the reason you " +
 	"state for a full second pass), and tests (the targeted checks you actually ran and saw - the fix delta's " +
 	"tests, its regression surface, any check a prior finding named red - or, when no new command was needed, " +
-	"that the fix phase already ran the full gates at HEAD)"
+	"that the fix phase already ran the full gates at HEAD), and " + runnerRiskField +
+	" - required when no MUST remains open: that is the report the runner hands the task to in_review from"
 
 // RunnerDoneReportFor is the report-format paragraph of a runner brief, and "" for anything else. A
 // handoff successor is handed the predecessor's own successor text instead of a brief, so this is

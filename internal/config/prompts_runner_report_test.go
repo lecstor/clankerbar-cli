@@ -60,6 +60,43 @@ func TestRunnerDoneReportFor_IsEmptyForEveryOtherBrief(t *testing.T) {
 	}
 }
 
+// doneReportFields returns the part of a report note between "Fields: " and the
+// sentence that closes it, so a test pins what the report itself asks for rather
+// than anything the surrounding prose happens to mention.
+func doneReportFields(t *testing.T, note string) string {
+	t.Helper()
+	const open, close = "Fields: ", ". The runner writes"
+	i := strings.Index(note, open)
+	if i < 0 {
+		t.Fatalf("the note has no Fields list:\n%s", note)
+	}
+	rest := note[i+len(open):]
+	j := strings.Index(rest, close)
+	if j < 0 {
+		t.Fatalf("the note's Fields list has no closing sentence:\n%s", note)
+	}
+	return rest[:j]
+}
+
+// CLA-1058: the verify round's hand-over report is what the runner reads the risk
+// declaration from, and a handoff successor is given only this paragraph - so risk
+// must sit in the Fields list, not only the brief's prose above it. Reports
+// generated from a list without it omitted risk and blocked per-batch approval.
+func TestRunnerDoneReportFor_VerifyFieldsRequireRisk(t *testing.T) {
+	fields := doneReportFields(t, RunnerDoneReportFor(RunnerVerifyBrief()))
+	if !strings.Contains(fields, runnerRiskField) {
+		t.Errorf("the verify Fields list does not carry the risk field, so a hand-over report can omit risk:\n%s", fields)
+	}
+	for _, want := range []string{
+		"required when no MUST remains open",
+		"hands the task to in_review",
+	} {
+		if !strings.Contains(fields, want) {
+			t.Errorf("the verify Fields list does not say risk is %q:\n%s", want, fields)
+		}
+	}
+}
+
 // The fix phases differ by exactly one field: only the LAST fix hands the task
 // over, so only it must be asked for a risk declaration.
 func TestRunnerDoneReportFor_FixLastAsksForRiskAndFixVerifyDoesNot(t *testing.T) {
