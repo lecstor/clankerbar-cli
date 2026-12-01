@@ -65,13 +65,13 @@ func TestRunnerDoneReportFor_IsEmptyForEveryOtherBrief(t *testing.T) {
 // than anything the surrounding prose happens to mention.
 func doneReportFields(t *testing.T, note string) string {
 	t.Helper()
-	const open, close = "Fields: ", ". The runner writes"
+	const open, closing = "Fields: ", ". The runner writes"
 	i := strings.Index(note, open)
 	if i < 0 {
 		t.Fatalf("the note has no Fields list:\n%s", note)
 	}
 	rest := note[i+len(open):]
-	j := strings.Index(rest, close)
+	j := strings.Index(rest, closing)
 	if j < 0 {
 		t.Fatalf("the note's Fields list has no closing sentence:\n%s", note)
 	}
