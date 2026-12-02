@@ -730,6 +730,43 @@ func TestHandOverVerifiedRound(t *testing.T) {
 	}
 }
 
+// The verify report's risk declaration is what per-batch auto-approval reads, so the hand-over must
+// pass it through unchanged: an omitted risk reaches the plane as UNDECLARED, while touches: [] is
+// a declaration that touches nothing.
+func TestHandOverVerifiedRound_CarriesTheRiskDeclaration(t *testing.T) {
+	cases := []struct {
+		name         string
+		risk         *config.DoneRisk
+		wantDeclared bool
+		wantTouches  []string
+	}{
+		{name: "declared", risk: &config.DoneRisk{Touches: []string{"db"}}, wantDeclared: true, wantTouches: []string{"db"}},
+		{name: "undeclared", risk: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rel := &reportReleaser{}
+			r := doneRun(t, reportVerify, rel, resumed())
+			r.end.doneReport = &config.DoneReport{Risk: tc.risk}
+			at := doneAttempt("")
+			r.end.claim = &at.res
+
+			r.handOverVerifiedRound(context.Background(), at, plane.TaskState{Status: "in_progress"})
+
+			if len(rel.submits) != 1 {
+				t.Fatalf("submissions = %+v, want one", rel.submits)
+			}
+			sub := rel.submits[0]
+			if sub.RiskDeclared != tc.wantDeclared {
+				t.Errorf("RiskDeclared = %v, want %v — an omitted risk must reach the plane as UNDECLARED", sub.RiskDeclared, tc.wantDeclared)
+			}
+			if !equalCalls(sub.Touches, tc.wantTouches) {
+				t.Errorf("Touches = %v, want the report's declaration %v", sub.Touches, tc.wantTouches)
+			}
+		})
+	}
+}
+
 // The plane's in_review guard reads **Tests** from the stored outcome, so the
 // verify hand-over supplies it only when the stored outcome lacks one.
 func TestHandOverVerifiedRound_SuppliesTestsOnlyWhenMissing(t *testing.T) {
