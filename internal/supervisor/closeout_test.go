@@ -188,15 +188,25 @@ headsha=%q
 case "$1 $2" in
 "pr list")
   # A test that drives TWO tasks in one repo gives each head branch its own list;
-  # otherwise the one shared list answers. (The head is what gh filters on.)
-  want=""; prev=""
+  # otherwise the one shared list answers. (The head is what gh filters on.) The
+  # state filter keeps the OPEN list and the MERGED list apart, since one task's
+  # close-out reads both.
+  want=""; state=open; prev=""
   for a in "$@"; do
     if [ "$prev" = "--head" ]; then want=$a; fi
+    if [ "$prev" = "--state" ]; then state=$a; fi
     prev=$a
   done
-  f="$dir/prlist-$(printf '%%s' "$want" | tr '/' '-').json"
-  [ -f "$f" ] || f="$dir/prlist.json"
-  cat "$f"
+  suffix=$(printf '%%s' "$want" | tr '/' '-')
+  if [ "$state" = "open" ]; then
+    f="$dir/prlist-$suffix.json"
+    [ -f "$f" ] || f="$dir/prlist.json"
+    cat "$f"
+  else
+    f="$dir/prlist-$state-$suffix.json"
+    [ -f "$f" ] || f="$dir/prlist-$state.json"
+    if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi
+  fi
   ;;
 "pr view")
   sleep "$(cat "$dir/pr-view-delay" 2>/dev/null || echo 0)"
