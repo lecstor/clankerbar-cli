@@ -54,9 +54,11 @@ func (d *Supervisor) closeOutAlreadyMerged(ctx context.Context, cfg *config.Conf
 		return
 	}
 
-	// The same ancestor test the delivery gate records as mergeVerified, run on
-	// the commit GitHub made: a PR that reads MERGED is only a delivery here if
-	// that commit is on the resolved base on origin.
+	// Read-only checks run BEFORE the claim: a claim this path cannot finish has
+	// no safe release, because the PR is merged and returning the task to approved
+	// leaves neither path anything to find. Prove the delivery first.
+	// The ancestor test is the same one the delivery gate records as mergeVerified,
+	// run on the commit GitHub made.
 	check := d.verifyMerge(ctx, verifier, dir, base, pr.MergeCommit)
 	if check.Status != delivery.Pass {
 		d.closeOutSay(key, "close-out: %s PR #%d was merged as %s, but that merge is not proven to be an ancestor of %q on origin (%s) - leaving it to the agent close-out", label, pr.Number, shortSHA(pr.MergeCommit), base, check.Detail)
