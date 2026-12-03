@@ -28,11 +28,19 @@ package supervisor
 //     the fleet's sessions are sharing.
 //  4. Close the task done with that delivery, in the claim's run.
 //
+// A task whose PR was merged before a close-out could finish it has no OPEN PR
+// left, and a merged PR never returns to OPEN. That one case is closed from its
+// merged PR (closeout_merged.go): exactly one merged PR has the task's head,
+// targets the resolved integration branch, and its merge commit is an ancestor of
+// that branch on origin — proven before the claim, so that close has no release.
+//
 // Everything else stands down and leaves the task exactly where it was, for the
 // agent close-out:
 //
 //   - the project's dial says the operator integrates (`authorityIntegrate: human`);
-//   - no open PR, or more than one, for the task's recorded branch;
+//   - more than one OPEN PR for the task's recorded branch, or no OPEN PR and no
+//     single merged PR that can be proven as above (none, several, a release or
+//     other base, or an unproven merge commit);
 //   - a PR based on `main`/`master` — the staging→main promotion is the operator's;
 //   - a judged PR whose base is missing or is not the resolved integration
 //     branch: an unproven merge target is never merged;
@@ -43,13 +51,15 @@ package supervisor
 //   - a refused claim (someone else holds it);
 //   - any failure after the claim: the claim is RELEASED, so the task returns to
 //     `approved` and the agent close-out can take it. A task is never left claimed
-//     by a run that has stopped. The exception is a merge that landed, or may have
-//     landed: an errored merge request is released only once a re-read shows its PR
-//     still OPEN. A landed merge's close is retried on transient failures and, if
-//     the plane refuses it with `evidence_required`, once more with the stored
-//     outcome plus the `**Tests**` evidence this pass verified; its delivery is
-//     recorded if it still fails, and the claim is left to its lease — because a
-//     merged PR is no longer OPEN, so releasing would strand the task forever.
+//     by a run that has stopped. The already-merged path is the exception: it
+//     claims only after the delivery is proven, so it has no release at all. A
+//     merge that landed, or may have landed, is the other: an errored merge
+//     request is released only once a re-read shows its PR still OPEN. A landed
+//     merge's close is retried on transient failures and, if the plane refuses it
+//     with `evidence_required`, once more with the stored outcome plus the
+//     `**Tests**` evidence this pass verified; its delivery is recorded if it
+//     still fails, and the claim is left to its lease — because a merged PR is no
+//     longer OPEN, so releasing would strand the task forever.
 //
 // One log line per outcome, and each unchanged stand-down is said once rather than
 // on every poll: the supervisor's own log is a status surface, and a line repeated

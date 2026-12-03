@@ -70,7 +70,11 @@ func (d *Supervisor) closeOutAlreadyMerged(ctx context.Context, cfg *config.Conf
 		d.closeOutSay(key, "close-out: %s PR #%d was already merged as %s into %s, but the claim was refused (%v) - leaving it to whoever holds it", label, pr.Number, shortSHA(pr.MergeCommit), base, err)
 		return
 	}
-	state := delivery.PRState{PRRef: pr.PRRef}
+	// The verified merge check rides along in the state: an evidence_required
+	// refusal from the plane then gets this close-out's one evidence-bearing retry
+	// (closeOutGatedCheckFor), citing the check it proved rather than waiting on a
+	// takeover. Without it that retry is skipped and the task sits held.
+	state := delivery.PRState{PRRef: pr.PRRef, Check: check}
 	d.settleMergedCloseOut(client, label, key, task.ID, claim.RunID, state, base, pr.MergeCommit, check, true)
 }
 

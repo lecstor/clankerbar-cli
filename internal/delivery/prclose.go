@@ -56,8 +56,10 @@ const (
 	PRRefused PRVerdict = "refused"
 )
 
-// PRRef is one open pull request as `gh pr list` serves it: the number the merge
-// names, the base it targets, and the head revision a merge must be pinned to.
+// PRRef is one pull request as `gh pr list` serves it, on either the OPEN or the
+// MERGED read: the number the delivery names, the base it targets, and the head
+// revision it was built from. The merge commit a MERGED read also carries lives
+// on MergedPR.
 type PRRef struct {
 	Number  int
 	Base    string

@@ -197,6 +197,10 @@ case "$1 $2" in
     if [ "$prev" = "--state" ]; then state=$a; fi
     prev=$a
   done
+  if [ "$state" != "open" ] && [ -f "$dir/merged-list-fail" ]; then
+    echo "gh: could not list the merged pull requests" >&2
+    exit 1
+  fi
   suffix=$(printf '%%s' "$want" | tr '/' '-')
   if [ "$state" = "open" ]; then
     f="$dir/prlist-$suffix.json"

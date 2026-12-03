@@ -247,6 +247,35 @@ func TestMergedPRsListsTheBranchsMergedPRWithItsMergeCommit(t *testing.T) {
 	}
 }
 
+// A fake that merely echoes a list would pass a read that asked gh for the OPEN
+// state, so the invocation itself is pinned here. An empty list is the answer for
+// a branch with no merged PR, never an error.
+func TestMergedPRsAsksForTheMergedStateAndAnEmptyListIsNotAnError(t *testing.T) {
+	root := prEnv(t)
+	repo := filepath.Join(root, "repo")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	script := "printf '%s\\n' \"$*\" >> " + argsFile + "\ncat <<'GHJSON'\n[]\nGHJSON\n"
+	v := New(root, "").WithGHBin(writeGHTo(t, filepath.Join(t.TempDir(), "gh"), script))
+
+	prs, err := v.MergedPRs(context.Background(), repo, "acme/widgets", "clanker/x")
+	if err != nil {
+		t.Fatalf("MergedPRs on an empty list: %v", err)
+	}
+	if len(prs) != 0 {
+		t.Fatalf("prs = %v, want none", prs)
+	}
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read the recorded invocation: %v", err)
+	}
+	got := string(recorded)
+	for _, want := range []string{"pr list", "--repo acme/widgets", "--head clanker/x", "--state merged"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the merged read does not carry %q:\n%s", want, got)
+		}
+	}
+}
+
 // The merged read is the same gh JSON reader as the open read, so it must
 // classify its parse faults the same way: gh ran and answered, and the answer is
 // not the JSON asked for.

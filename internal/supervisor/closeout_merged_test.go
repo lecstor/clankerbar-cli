@@ -16,6 +16,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lecstor/clankerbar-cli/internal/config"
+	"github.com/lecstor/clankerbar-cli/internal/delivery"
 )
 
 // mergedPR is one entry the fake gh's merged list answers with.
@@ -38,6 +41,15 @@ func (f *closeOutFixture) writeMergedPRList(entries ...mergedPR) {
 	body := "[" + strings.Join(parts, ",") + "]"
 	if err := os.WriteFile(filepath.Join(f.ghDir, "prlist-merged.json"), []byte(body), 0o600); err != nil {
 		f.t.Fatalf("write merged list: %v", err)
+	}
+}
+
+// failMergedPRList makes `gh pr list --state merged` fail, so a test can drive
+// the stand-down for a merged read the close-out could not ask.
+func (f *closeOutFixture) failMergedPRList() {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.ghDir, "merged-list-fail"), nil, 0o600); err != nil {
+		f.t.Fatalf("write merged list failure: %v", err)
 	}
 }
 
@@ -106,9 +118,53 @@ func TestCloseOutClosesATaskWhosePRWasAlreadyMerged(t *testing.T) {
 	}
 }
 
+// An already-merged close must still be able to serve the plane's one
+// evidence_required retry: the check it cites is the merge ancestry it proved,
+// the only check this path verified, so the task does not wait on a takeover.
+func TestCloseOutAlreadyMergedAnswersAnEvidenceRefusalWithTheMergeCheck(t *testing.T) {
+	const stored = "the close-out session merged the PR and was killed before it could complete the task."
+	f := evidenceFixture(t, stored)
+	f.writePRList()
+	mergeSHA := f.mergeTaskBranchIntoBase(t)
+	f.writeMergedPRList(mergedPR{number: closeOutTestPR, base: closeOutTestBase, mergeCommit: mergeSHA})
+	d := f.supervisor(0)
+
+	lines := f.run(d)
+
+	closed := f.callsFor("complete_task")
+	if len(closed) != 2 {
+		t.Fatalf("complete_task calls = %d, want 2 (the refused close, then the evidence retry): %v", len(closed), f.plane.planeCalls())
+	}
+	retry := closed[1].args
+	outcome, _ := retry["outcome"].(string)
+	if !config.HasTestsSection(outcome) {
+		t.Errorf("the asserted outcome would still be refused for missing evidence:\n%s", outcome)
+	}
+	if !strings.HasPrefix(outcome, stored) {
+		t.Errorf("the asserted outcome does not keep the stored text as read:\n%q", outcome)
+	}
+	want := fmt.Sprintf("- %s (PR #%d, head %s): %s", delivery.CommitMerged, closeOutTestPR, f.headOID, delivery.Pass)
+	if !strings.Contains(outcome, want) {
+		t.Errorf("the **Tests** section does not cite the merge check %q:\n%s", want, outcome)
+	}
+	attestation, ok := retry["ciAttestation"].(map[string]any)
+	if !ok {
+		t.Fatalf("the retry carries no ciAttestation: %v", retry)
+	}
+	if attestation["check"] != string(delivery.CommitMerged) || attestation["conclusion"] != string(delivery.Pass) {
+		t.Errorf("ciAttestation = %+v, want the merge check this close-out verified", attestation)
+	}
+	for _, want := range []string{"evidence_required", "task closed done"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the close-out line does not say %q:\n%s", want, lines)
+		}
+	}
+}
+
 func TestCloseOutStandsDownOnAnAlreadyMergedPRItCannotProve(t *testing.T) {
 	cases := []struct {
 		name        string
+		remoteBase  string // "" = the fixture's staging default; else origin's default branch
 		setup       func(t *testing.T, f *closeOutFixture)
 		refuseClaim bool
 		wantClaims  int
@@ -123,6 +179,14 @@ func TestCloseOutStandsDownOnAnAlreadyMergedPRItCannotProve(t *testing.T) {
 			wants: []string{"no merged one"},
 		},
 		{
+			name: "the merged read fails",
+			setup: func(t *testing.T, f *closeOutFixture) {
+				f.writePRList()
+				f.failMergedPRList()
+			},
+			wants: []string{"could not be asked about a merged pull request"},
+		},
+		{
 			name: "two merged PRs",
 			setup: func(t *testing.T, f *closeOutFixture) {
 				f.writePRList()
@@ -134,12 +198,33 @@ func TestCloseOutStandsDownOnAnAlreadyMergedPRItCannotProve(t *testing.T) {
 			wants: []string{"refusing to guess", fmt.Sprintf("#%d", closeOutTestPR+1)},
 		},
 		{
+			// The resolved base itself is a promotion branch: origin defaults to
+			// main and has no staging, so the guard on the RESOLVED base fires
+			// before the PR's own base is compared. The case below exercises the
+			// different PR-base guard.
+			name:       "the resolved base is a promotion branch",
+			remoteBase: "main",
+			setup: func(t *testing.T, f *closeOutFixture) {
+				f.writePRList()
+				f.writeMergedPRList(mergedPR{number: closeOutTestPR, base: "main", mergeCommit: f.headOID})
+			},
+			wants: []string{"integrates into main, which is a release branch"},
+		},
+		{
 			name: "merged onto a promotion branch",
 			setup: func(t *testing.T, f *closeOutFixture) {
 				f.writePRList()
 				f.writeMergedPRList(mergedPR{number: closeOutTestPR, base: "main", mergeCommit: f.headOID})
 			},
 			wants: []string{"release-targeted"},
+		},
+		{
+			name: "the merged PR has no base branch",
+			setup: func(t *testing.T, f *closeOutFixture) {
+				f.writePRList()
+				f.writeMergedPRList(mergedPR{number: closeOutTestPR, base: "", mergeCommit: f.headOID})
+			},
+			wants: []string{"read without a base branch"},
 		},
 		{
 			name: "merged into another branch",
@@ -173,6 +258,9 @@ func TestCloseOutStandsDownOnAnAlreadyMergedPRItCannotProve(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCloseOutFixture(t, false)
+			if tc.remoteBase != "" {
+				f = newCloseOutFixtureOn(t, false, tc.remoteBase)
+			}
 			f.servePlane(t, "clanker")
 			tc.setup(t, f)
 			if tc.refuseClaim {
