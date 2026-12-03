@@ -28,11 +28,19 @@ package supervisor
 //     the fleet's sessions are sharing.
 //  4. Close the task done with that delivery, in the claim's run.
 //
+// A task whose PR was merged before a close-out could finish it has no OPEN PR
+// left, and a merged PR never returns to OPEN. That one case is closed from its
+// merged PR (closeout_merged.go): exactly one merged PR has the task's head,
+// targets the resolved integration branch, and its merge commit is an ancestor of
+// that branch on origin — proven before the claim, so that close has no release.
+//
 // Everything else stands down and leaves the task exactly where it was, for the
 // agent close-out:
 //
 //   - the project's dial says the operator integrates (`authorityIntegrate: human`);
-//   - no open PR, or more than one, for the task's recorded branch;
+//   - more than one OPEN PR for the task's recorded branch, or no OPEN PR and no
+//     single merged PR that can be proven as above (none, several, a release or
+//     other base, or an unproven merge commit);
 //   - a PR based on `main`/`master` — the staging→main promotion is the operator's;
 //   - a judged PR whose base is missing or is not the resolved integration
 //     branch: an unproven merge target is never merged;
@@ -43,13 +51,15 @@ package supervisor
 //   - a refused claim (someone else holds it);
 //   - any failure after the claim: the claim is RELEASED, so the task returns to
 //     `approved` and the agent close-out can take it. A task is never left claimed
-//     by a run that has stopped. The exception is a merge that landed, or may have
-//     landed: an errored merge request is released only once a re-read shows its PR
-//     still OPEN. A landed merge's close is retried on transient failures and, if
-//     the plane refuses it with `evidence_required`, once more with the stored
-//     outcome plus the `**Tests**` evidence this pass verified; its delivery is
-//     recorded if it still fails, and the claim is left to its lease — because a
-//     merged PR is no longer OPEN, so releasing would strand the task forever.
+//     by a run that has stopped. The already-merged path is the exception: it
+//     claims only after the delivery is proven, so it has no release at all. A
+//     merge that landed, or may have landed, is the other: an errored merge
+//     request is released only once a re-read shows its PR still OPEN. A landed
+//     merge's close is retried on transient failures and, if the plane refuses it
+//     with `evidence_required`, once more with the stored outcome plus the
+//     `**Tests**` evidence this pass verified; its delivery is recorded if it
+//     still fails, and the claim is left to its lease — because a merged PR is no
+//     longer OPEN, so releasing would strand the task forever.
 //
 // One log line per outcome, and each unchanged stand-down is said once rather than
 // on every poll: the supervisor's own log is a status surface, and a line repeated
@@ -337,7 +347,9 @@ func (d *Supervisor) reconcileCloseOutTask(parent context.Context, cfg *config.C
 	}
 	switch len(prs) {
 	case 0:
-		d.closeOutSay(key, "close-out: %s has no OPEN pull request whose head is %s - leaving it to the agent close-out", label, task.Branch)
+		// A task whose PR was merged before its close-out could finish has no OPEN
+		// PR left; the merged read is the only way to find the delivery it named.
+		d.closeOutAlreadyMerged(ctx, cfg, slug, client, verifier, dir, bases, task, label, key)
 		return
 	case 1:
 	default:
@@ -347,23 +359,11 @@ func (d *Supervisor) reconcileCloseOutTask(parent context.Context, cfg *config.C
 	pr := prs[0]
 
 	// The base is the merge target, resolved with the SAME rule the phase driver
-	// briefs a session with (config.ResolvePRBase): the operator's per-repo
-	// pr_base, else the project's integration branch when origin has it, else
-	// origin's default branch, else the integration branch. Resolving it from
-	// config alone made the close-out refuse the very PRs the briefs asked for.
-	// The pass memoises the answer per repo (closeOutBases), so a queue of tasks
-	// in one repo probes origin once; the line is per repo for the same reason.
-	// The promotion branch is refused outright: a PR based on main is never
-	// merged here, because `staging -> main` (or `integration -> main`) is the
-	// operator's release, not a task delivery.
-	res := bases.resolve(ctx, dir, cfg, slug, task.Repo)
-	base := res.Base
-	switch {
-	case res.Source == config.PRBaseOriginDefault:
-		d.closeOutSay("base:"+slug+":"+task.Repo, "close-out: %s integrates on %q - origin's default branch, because %q is not on origin", task.Repo, base, res.Integration)
-	case res.Err != nil:
-		d.closeOutSay("base:"+slug+":"+task.Repo, "close-out: %s origin could not be read to resolve its merge target (%v) - using the integration branch %q", task.Repo, res.Err, base)
-	}
+	// briefs a session with (config.ResolvePRBase). The promotion branch is
+	// refused outright: a PR based on main is never merged here, because
+	// `staging -> main` (or `integration -> main`) is the operator's release,
+	// not a task delivery.
+	base := d.resolveCloseOutBase(ctx, dir, cfg, slug, task.Repo, bases)
 	if isPromotionBranch(base) {
 		d.closeOutSay(key, "close-out: %s integrates into %s, which is a release branch - promotion is the operator's, so approved tasks here are not merged by the fleet", label, base)
 		return
@@ -478,10 +478,12 @@ func (d *Supervisor) reconcileCloseOutTask(parent context.Context, cfg *config.C
 	// finish, records the delivery and leaves the claim to its lease - because a
 	// release would put the task back on `approved` with no PR for either path to
 	// find again.
-	d.settleMergedCloseOut(client, label, key, task.ID, runID, state, base, mergeSHA, check)
+	d.settleMergedCloseOut(client, label, key, task.ID, runID, state, base, mergeSHA, check, false)
 }
 
-// settleMergedCloseOut finishes a task whose PR this pass has already merged.
+// settleMergedCloseOut finishes a task whose PR is merged on the base: either
+// this pass merged it just now, or it was already merged when the pass found it
+// (alreadyMerged).
 //
 // It has NO release path, by construction: the merge landed, so the task must
 // never return to `approved` — there is no open PR left for the agent close-out
@@ -491,7 +493,11 @@ func (d *Supervisor) reconcileCloseOutTask(parent context.Context, cfg *config.C
 // and a close that still cannot be finished leaves the claim to its lease with
 // the delivery recorded, so the successor can close the task from the merge SHA
 // and PR rather than rediscovering a merge that already happened.
-func (d *Supervisor) settleMergedCloseOut(client plane.CloseOutAPI, label, key, taskID, runID string, state delivery.PRState, base, mergeSHA string, check delivery.Check) {
+func (d *Supervisor) settleMergedCloseOut(client plane.CloseOutAPI, label, key, taskID, runID string, state delivery.PRState, base, mergeSHA string, check delivery.Check, alreadyMerged bool) {
+	verb := "merged as"
+	if alreadyMerged {
+		verb = "was already merged as"
+	}
 	verified := check.Status == delivery.Pass
 	decl := plane.CloseOutDelivery{
 		Commit:            mergeSHA,
@@ -516,10 +522,10 @@ func (d *Supervisor) settleMergedCloseOut(client plane.CloseOutAPI, label, key, 
 		via = "; the plane first refused the close for missing evidence, and the driver's verified checks closed it"
 	}
 	if !verified {
-		d.closeOutSay(key, "close-out: %s PR #%d merged as %s into %s, but the merge could not be verified (%s) - task closed done with mergeVerified:false%s", label, state.Number, shortSHA(mergeSHA), base, check.Detail, via)
+		d.closeOutSay(key, "close-out: %s PR #%d %s %s into %s, but the merge could not be verified (%s) - task closed done with mergeVerified:false%s", label, state.Number, verb, shortSHA(mergeSHA), base, check.Detail, via)
 		return
 	}
-	d.closeOutSay(key, "close-out: %s PR #%d merged as %s into %s (merge commit is an ancestor of the remote tip) - task closed done%s", label, state.Number, shortSHA(mergeSHA), base, via)
+	d.closeOutSay(key, "close-out: %s PR #%d %s %s into %s (merge commit is an ancestor of the remote tip) - task closed done%s", label, state.Number, verb, shortSHA(mergeSHA), base, via)
 }
 
 // settleMergeError decides what a failed MergePR means. The merge POST can land
@@ -549,7 +555,7 @@ func (d *Supervisor) settleMergeError(ctx context.Context, verifier *delivery.Ve
 	if strings.EqualFold(after.State, "MERGED") && after.MergeCommit != "" {
 		d.closeOutSay(key, "close-out: %s PR #%d's merge request failed (%v), but the PR reads MERGED as %s - finishing the close from that commit", label, state.Number, mergeErr, shortSHA(after.MergeCommit))
 		check := d.verifyMerge(ctx, verifier, dir, base, after.MergeCommit)
-		d.settleMergedCloseOut(client, label, key, task.ID, runID, state, base, after.MergeCommit, check)
+		d.settleMergedCloseOut(client, label, key, task.ID, runID, state, base, after.MergeCommit, check, false)
 		return false
 	}
 	d.closeOutSay(key, "close-out: %s PR #%d's merge request failed (%v), and the PR now reads %q with no merge commit to name (judged head %s) - the claim is LEFT HELD: releasing it would return a task with no open PR to approved", label, state.Number, mergeErr, after.State, shortSHA(state.HeadOID))
@@ -906,6 +912,21 @@ type closeOutBases struct {
 
 func newCloseOutBases() *closeOutBases {
 	return &closeOutBases{seen: map[string]config.PRBaseResolution{}}
+}
+
+// resolveCloseOutBase resolves and reports one repo's merge target. Both paths
+// that can close an approved task from a PR (the open-PR merge and the
+// already-merged close) must name the branch the phase briefs resolve, and the
+// answer is reported once per repo because closeOutBases memoises it per pass.
+func (d *Supervisor) resolveCloseOutBase(ctx context.Context, dir string, cfg *config.Config, slug, repo string, bases *closeOutBases) string {
+	res := bases.resolve(ctx, dir, cfg, slug, repo)
+	switch {
+	case res.Source == config.PRBaseOriginDefault:
+		d.closeOutSay("base:"+slug+":"+repo, "close-out: %s integrates on %q - origin's default branch, because %q is not on origin", repo, res.Base, res.Integration)
+	case res.Err != nil:
+		d.closeOutSay("base:"+slug+":"+repo, "close-out: %s origin could not be read to resolve its merge target (%v) - using the integration branch %q", repo, res.Err, res.Base)
+	}
+	return res.Base
 }
 
 // resolve is the branch a task PR must target, with the SAME rule the phase

@@ -200,7 +200,7 @@ func closeOutTestsSection(gated closeOutGatedCheck, decl plane.CloseOutDelivery)
 	var b strings.Builder
 	b.WriteString(config.TestsHeading)
 	b.WriteString("\n")
-	fmt.Fprintf(&b, "- %s (PR %s, head %s): %s — the delivery check this merge was gated on\n",
+	fmt.Fprintf(&b, "- %s (PR %s, head %s): %s — the delivery check this close-out verified\n",
 		gated.Check, gated.PR, gated.HeadOID, gated.Conclusion)
 	if decl.MergeVerified {
 		fmt.Fprintf(&b, "- merge %s into %s: verified as an ancestor of the remote branch (mergeVerified: true)\n",
