@@ -56,13 +56,24 @@ const (
 	PRRefused PRVerdict = "refused"
 )
 
-// PRRef is one open pull request as `gh pr list` serves it: the number the merge
-// names, the base it targets, and the head revision a merge must be pinned to.
+// PRRef is one pull request as `gh pr list` serves it, on either the OPEN or the
+// MERGED read: the number the delivery names, the base it targets, and the head
+// revision it was built from. The merge commit a MERGED read also carries lives
+// on MergedPR.
 type PRRef struct {
 	Number  int
 	Base    string
 	Head    string
 	HeadOID string
+}
+
+// MergedPR is one MERGED pull request as `gh pr list --state merged` serves it:
+// the ref a close-out would have declared, plus the merge commit GitHub made when
+// it landed. MergeCommit is what proves the delivery: its ancestry on the base is
+// the same test an agent's `mergeVerified` declaration is judged by.
+type MergedPR struct {
+	PRRef
+	MergeCommit string
 }
 
 // PRState is one pull request judged: what it is, what the delivery gate made of
@@ -83,37 +94,9 @@ type PRState struct {
 // An empty result is not an error: it means the branch's work is not waiting in
 // a PR, which the caller reports and does nothing about.
 func (v *Verifier) OpenPRs(ctx context.Context, repo, slug, head string) ([]PRRef, error) {
-	if strings.TrimSpace(slug) == "" {
-		return nil, errors.New("open PRs: no repository slug")
-	}
-	if strings.TrimSpace(head) == "" {
-		return nil, errors.New("open PRs: no head branch")
-	}
-	if _, err := exec.LookPath(v.ghBin); err != nil {
-		return nil, fmt.Errorf("open PRs: %s is not on PATH", v.ghBin)
-	}
-	out, err := v.runGHScoped(ctx, repo, v.ghAPIScope(ctx, repo, slug),
-		"pr", "list", "--repo", slug, "--head", head, "--state", "open",
-		"--json", "number,url,baseRefName,headRefName,headRefOid")
+	listed, err := v.listPRs(ctx, repo, slug, head, "open")
 	if err != nil {
 		return nil, err
-	}
-	var listed []struct {
-		Number      int    `json:"number"`
-		BaseRefName string `json:"baseRefName"`
-		HeadRefName string `json:"headRefName"`
-		HeadRefOid  string `json:"headRefOid"`
-	}
-	if jerr := json.Unmarshal([]byte(out), &listed); jerr != nil {
-		// The same classification every gh JSON reader in this package uses
-		// (CLA-776 review 1.review-1.6): gh ran and answered, and the answer is
-		// not the JSON asked for. A generic error here would read as an
-		// unavailable prerequisite while the gate calls the same fault a
-		// refusal.
-		return nil, &ghParseError{
-			detail: fmt.Sprintf("could not parse gh pr list output: %v", jerr),
-			err:    jerr,
-		}
 	}
 	refs := make([]PRRef, 0, len(listed))
 	for _, pr := range listed {
@@ -125,6 +108,81 @@ func (v *Verifier) OpenPRs(ctx context.Context, repo, slug, head string) ([]PRRe
 		})
 	}
 	return refs, nil
+}
+
+// MergedPRs lists the MERGED pull requests in repo/slug whose head is head, with
+// the merge commit each one landed as. It is OpenPRs' counterpart for the task
+// whose close-out died after its merge: there is no OPEN PR left to act on, but
+// the merge commit is what lets a deterministic close-out finish the task.
+//
+// An empty result is not an error: it means the branch's work is not a merged PR,
+// which the caller reports and does nothing about.
+func (v *Verifier) MergedPRs(ctx context.Context, repo, slug, head string) ([]MergedPR, error) {
+	listed, err := v.listPRs(ctx, repo, slug, head, "merged")
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]MergedPR, 0, len(listed))
+	for _, pr := range listed {
+		refs = append(refs, MergedPR{
+			PRRef: PRRef{
+				Number:  pr.Number,
+				Base:    pr.BaseRefName,
+				Head:    pr.HeadRefName,
+				HeadOID: pr.HeadRefOid,
+			},
+			MergeCommit: strings.TrimSpace(pr.MergeCommit.OID),
+		})
+	}
+	return refs, nil
+}
+
+// listedPR is one `gh pr list` row as either close-out read decodes it. The merge
+// commit is asked for on both reads so the two share one invocation shape; it is
+// null for an open PR.
+type listedPR struct {
+	Number      int    `json:"number"`
+	BaseRefName string `json:"baseRefName"`
+	HeadRefName string `json:"headRefName"`
+	HeadRefOid  string `json:"headRefOid"`
+	MergeCommit struct {
+		OID string `json:"oid"`
+	} `json:"mergeCommit"`
+}
+
+// listPRs lists the pull requests in repo/slug whose head is head and whose state
+// is state ("open" or "merged"). The repo argument is a working directory gh is
+// run in (it is also where the per-owner token is resolved); the slug names the
+// GitHub repository the PR belongs to.
+func (v *Verifier) listPRs(ctx context.Context, repo, slug, head, state string) ([]listedPR, error) {
+	if strings.TrimSpace(slug) == "" {
+		return nil, errors.New("pr list: no repository slug")
+	}
+	if strings.TrimSpace(head) == "" {
+		return nil, errors.New("pr list: no head branch")
+	}
+	if _, err := exec.LookPath(v.ghBin); err != nil {
+		return nil, fmt.Errorf("pr list: %s is not on PATH", v.ghBin)
+	}
+	out, err := v.runGHScoped(ctx, repo, v.ghAPIScope(ctx, repo, slug),
+		"pr", "list", "--repo", slug, "--head", head, "--state", state,
+		"--json", "number,url,baseRefName,headRefName,headRefOid,mergeCommit")
+	if err != nil {
+		return nil, err
+	}
+	var listed []listedPR
+	if jerr := json.Unmarshal([]byte(out), &listed); jerr != nil {
+		// The same classification every gh JSON reader in this package uses
+		// (CLA-776 review 1.review-1.6): gh ran and answered, and the answer is
+		// not the JSON asked for. A generic error here would read as an
+		// unavailable prerequisite while the gate calls the same fault a
+		// refusal.
+		return nil, &ghParseError{
+			detail: fmt.Sprintf("could not parse gh pr list output: %v", jerr),
+			err:    jerr,
+		}
+	}
+	return listed, nil
 }
 
 // JudgePR reads one pull request the way the delivery gate would — polling within

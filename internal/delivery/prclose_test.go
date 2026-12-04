@@ -220,6 +220,88 @@ func TestOpenPRsNamesNoBranchOrSlug(t *testing.T) {
 	}
 }
 
+// The already-merged close-out needs the one fact an OPEN PR list never carries:
+// the merge commit GitHub made. It is what the ancestor check runs on and what
+// the delivery declares.
+func TestMergedPRsListsTheBranchsMergedPRWithItsMergeCommit(t *testing.T) {
+	root := prEnv(t)
+	repo := filepath.Join(root, "repo")
+	const listed = `[{"number":7,"url":"https://github.com/acme/widgets/pull/7",` +
+		`"baseRefName":"staging","headRefName":"clanker/x","headRefOid":"abc1234def5678",` +
+		`"mergeCommit":{"oid":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}}]`
+	v := New(root, "").WithGHBin(fakeGH(t, listed))
+
+	prs, err := v.MergedPRs(context.Background(), repo, "acme/widgets", "clanker/x")
+	if err != nil {
+		t.Fatalf("MergedPRs: %v", err)
+	}
+	if len(prs) != 1 {
+		t.Fatalf("prs = %v, want one", prs)
+	}
+	pr := prs[0]
+	if pr.Number != 7 || pr.Base != "staging" || pr.Head != "clanker/x" || pr.HeadOID != "abc1234def5678" {
+		t.Errorf("pr = %+v, want #7 merged into staging from clanker/x at abc1234def5678", pr)
+	}
+	if pr.MergeCommit != "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" {
+		t.Errorf("merge commit = %q, want the oid GitHub reported", pr.MergeCommit)
+	}
+}
+
+// A fake that merely echoes a list would pass a read that asked gh for the OPEN
+// state, so the invocation itself is pinned here. An empty list is the answer for
+// a branch with no merged PR, never an error.
+func TestMergedPRsAsksForTheMergedStateAndAnEmptyListIsNotAnError(t *testing.T) {
+	root := prEnv(t)
+	repo := filepath.Join(root, "repo")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	script := "printf '%s\\n' \"$*\" >> " + argsFile + "\ncat <<'GHJSON'\n[]\nGHJSON\n"
+	v := New(root, "").WithGHBin(writeGHTo(t, filepath.Join(t.TempDir(), "gh"), script))
+
+	prs, err := v.MergedPRs(context.Background(), repo, "acme/widgets", "clanker/x")
+	if err != nil {
+		t.Fatalf("MergedPRs on an empty list: %v", err)
+	}
+	if len(prs) != 0 {
+		t.Fatalf("prs = %v, want none", prs)
+	}
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read the recorded invocation: %v", err)
+	}
+	got := string(recorded)
+	for _, want := range []string{"pr list", "--repo acme/widgets", "--head clanker/x", "--state merged"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the merged read does not carry %q:\n%s", want, got)
+		}
+	}
+}
+
+// The merged read is the same gh JSON reader as the open read, so it must
+// classify its parse faults the same way: gh ran and answered, and the answer is
+// not the JSON asked for.
+func TestMergedPRsClassifiesDecoratedOutputAsAParseError(t *testing.T) {
+	root := prEnv(t)
+	v := New(root, "").WithGHBin(fakeGH(t, "\x1b[1;37m[\x1b[m"))
+
+	_, err := v.MergedPRs(context.Background(), filepath.Join(root, "repo"), "acme/widgets", "clanker/x")
+	if err == nil {
+		t.Fatal("decorated `gh pr list` output parsed")
+	}
+	if !IsGHParseError(err) {
+		t.Fatalf("got %v (%T), want a ghParseError", err, err)
+	}
+}
+
+func TestMergedPRsNamesNoBranchOrSlug(t *testing.T) {
+	v := New(t.TempDir(), "")
+	if _, err := v.MergedPRs(context.Background(), t.TempDir(), "", "b"); err == nil {
+		t.Error("MergedPRs with no slug should refuse")
+	}
+	if _, err := v.MergedPRs(context.Background(), t.TempDir(), "acme/widgets", ""); err == nil {
+		t.Error("MergedPRs with no head should refuse")
+	}
+}
+
 // The re-read after an ambiguous merge error must bring back both facts the
 // release decision needs in one answer: what the PR is now, and the commit GitHub
 // made when it is MERGED.
