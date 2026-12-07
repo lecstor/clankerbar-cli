@@ -266,8 +266,8 @@ type opencodeErrorFacts struct {
 }
 
 // opencodeErrorFactsOf reads the structured facts out of a finished Result's terminal error event.
-// Neither is re-parsed by opencode, so `code` and `rateLimit` are only reachable by decoding that
-// string here.
+// opencode does not re-parse the provider body, so `code`, `rateLimit`, `resets_at` and
+// `resets_in_seconds` are only reachable by decoding that string here.
 func opencodeErrorFactsOf(res Result) opencodeErrorFacts {
 	line := opencodeTerminalErrorLine(res)
 	if line == "" {
