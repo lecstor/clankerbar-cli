@@ -116,9 +116,12 @@ func TestOpencodeIsTransient(t *testing.T) {
 		{"rolling 5-hour quota is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: opencodeQuotaEventFixture(t)}, false},
 		// CLA-1070: Fireworks' Nexus cap arrives typed provider.rate-limit — the
 		// status arm alone would call it a retryable burst. The provider body's
-		// usage_limit_reached and the 5-hour usage cap wording must both veto it.
+		// usage_limit_reached and the rolling usage cap wording must each veto it
+		// independently.
 		{"Fireworks Nexus 5-hour usage cap is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: fireworksNexus429Event}, false},
 		{"structured usage_limit_reached body is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limited","status":429,"response":{"body":"{\"error\":{\"code\":\"usage_limit_reached\"}}"}}}`}, false},
+		{"wording-only 5-hour usage cap is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Your Nexus plan's rolling 5-hour usage cap has been reached.","status":429}}`}, false},
+		{"wording-only weekly usage cap is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Your plan's weekly usage cap has been reached.","status":429}}`}, false},
 		// Review 1.review-1.2: a plan cap whose only signal is the STRUCTURED
 		// window in the provider's body is a limit the loop WAITS out. DetectLimit
 		// says so from the same window arm; this classifier must agree, or a

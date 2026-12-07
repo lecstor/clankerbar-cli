@@ -2,6 +2,7 @@ package harness
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,11 +39,11 @@ var opencodeGenericLimitRe = regexp.MustCompile(`(?i)usage limit reached` +
 var opencodeRollingQuotaRe = regexp.MustCompile(`(?i)"type": ?"provider\.quota"` +
 	`|\b\d+\s*[- ]?\s*(hour|hr|minute|min)s?\b[^.\n"]{0,40}\b(?:limit|quota|cap)\b` +
 	`|\b(?:limit|quota|cap)\b[^.\n"]{0,40}\b\d+\s*[- ]?\s*(hour|hr|minute|min)s?\b` +
-	`|\b(session|daily|weekly)\s+usage\s+limit` +
+	`|\b(session|daily|weekly)\s+usage\s+(?:limit|quota|cap)\b` +
 	// CLA-1024: a FREE-TIER cap ("Free usage limit reached") is a recurring rolling limit like any
 	// other plan window, even untagged: reading it as a depleted paid account stops the whole run on
 	// a cap that lifts. The hard-stop arms above it still win (a monthly cap or a 402 stays Stop).
-	`|\bfree\s+(?:tier\s+)?usage\s+limit`)
+	`|\bfree\s+(?:tier\s+)?usage\s+(?:limit|quota|cap)\b`)
 
 // opencodeResetRe captures the reset instant a rolling quota STATES as RFC3339, e.g. "Your limit
 // resets at 2026-10-20T15:56:48.251Z." When the message does not state one the parse returns the
@@ -96,10 +97,12 @@ func parseOpencodeResetOn(s string) time.Time {
 	if m == nil {
 		return time.Time{}
 	}
-	stamp := m[1] + " at " + strings.TrimSpace(m[2])
+	stamp := m[1] + " at " + strings.ToUpper(strings.TrimSpace(m[2]))
 	for _, layout := range []string{
 		"January 2, 2006 at 3:04 PM",
 		"January 2, 2006 at 3:04:05 PM",
+		"January 2, 2006 at 3:04PM",
+		"January 2, 2006 at 3:04:05PM",
 		"January 2, 2006 at 15:04",
 		"January 2, 2006 at 15:04:05",
 	} {
@@ -262,8 +265,17 @@ type opencodeErrorFacts struct {
 	// ResetsAt is the provider's structured reset instant, from a unix-seconds `resets_at`.
 	ResetsAt time.Time
 	// ResetsInSeconds is the provider's structured relative reset, in seconds.
-	ResetsInSeconds int
+	ResetsInSeconds int64
 }
+
+// maxOpencodeResetUnix is 9999-12-31T23:59:59Z — the ceiling time.Time.MarshalJSON accepts as
+// RFC 3339. Rejects unix-millisecond timestamps (e.g. 1796612812000) that would produce a 5-digit
+// year and break route-mark persistence.
+const maxOpencodeResetUnix int64 = 253402300799
+
+// maxOpencodeResetInSeconds bounds resets_in_seconds so multiplying by time.Second cannot overflow
+// time.Duration.
+const maxOpencodeResetInSeconds = int64(math.MaxInt64 / time.Second)
 
 // opencodeErrorFactsOf reads the structured facts out of a finished Result's terminal error event.
 // opencode does not re-parse the provider body, so `code`, `rateLimit`, `resets_at` and
@@ -330,10 +342,10 @@ func opencodeFactsFromObject(o map[string]any, providerBody bool) opencodeErrorF
 			f.Window = w
 		}
 	}
-	if n, ok := opencodeJSONNumber(o["resets_at"]); ok && n > 0 {
-		f.ResetsAt = time.Unix(int64(n), 0).UTC()
+	if n, ok := opencodeJSONInt64(o["resets_at"]); ok && n > 0 && n <= maxOpencodeResetUnix {
+		f.ResetsAt = time.Unix(n, 0).UTC()
 	}
-	if n, ok := opencodeJSONNumber(o["resets_in_seconds"]); ok && n > 0 {
+	if n, ok := opencodeJSONInt64(o["resets_in_seconds"]); ok && n > 0 && n <= maxOpencodeResetInSeconds {
 		f.ResetsInSeconds = n
 	}
 	return f
@@ -375,6 +387,15 @@ func opencodeJSONNumber(v any) (int, bool) {
 		return 0, false
 	}
 	return int(f), true
+}
+
+// opencodeJSONInt64 is a decoded JSON number as an int64 within representable bounds, or false.
+func opencodeJSONInt64(v any) (int64, bool) {
+	f, ok := v.(float64)
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < math.MinInt64 || f >= math.MaxInt64 {
+		return 0, false
+	}
+	return int64(f), true
 }
 
 // opencodeErrorText collects the harness-level diagnostic text — all of stderr, plus a TERMINAL

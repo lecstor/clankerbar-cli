@@ -134,6 +134,63 @@ func TestOpencodeStructuredUsageLimit(t *testing.T) {
 	if got, want := opencodeStatedReset(opencodeErrorFacts{}, "It resets on December 7, 2026 at 3:06 AM UTC.", now), time.Date(2026, 12, 7, 3, 6, 0, 0, time.UTC); !got.Equal(want) {
 		t.Errorf("opencodeStatedReset(calendar prose) = %v, want %v", got, want)
 	}
+	// End-to-end DetectLimit fallback to resets_in_seconds when resets_at is absent.
+	const relOnly = `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limited","status":429,"response":{"body":"{\"error\":{\"code\":\"usage_limit_reached\",\"resets_in_seconds\":15942}}"}}}`
+	relLim := (opencode{}).DetectLimit(Result{Stdout: relOnly})
+	if !relLim.Limited || relLim.Stop || relLim.Reason != "usage_limit" {
+		t.Fatalf("DetectLimit(resets_in_seconds only) = %+v, want waitable usage_limit", relLim)
+	}
+	if d := time.Until(relLim.ResetAt); d < 15942*time.Second-time.Minute || d > 15942*time.Second+time.Second {
+		t.Errorf("ResetAt = %v (%v away), want ~15942s from now", relLim.ResetAt, d)
+	}
+	// Unix-millisecond resets_at and overflowing resets_in_seconds are ignored so
+	// route_marks.json marshalling and time.Duration arithmetic cannot break.
+	const msAndOverflow = `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limited","status":429,"response":{"body":"{\"error\":{\"code\":\"usage_limit_reached\",\"resets_at\":1796612812000,\"resets_in_seconds\":1000000000000000000}}"}}}`
+	oobFacts := opencodeErrorFactsOf(Result{Stdout: msAndOverflow})
+	if !oobFacts.ResetsAt.IsZero() {
+		t.Errorf("unix-ms resets_at = %v, want zero", oobFacts.ResetsAt)
+	}
+	if oobFacts.ResetsInSeconds != 0 {
+		t.Errorf("overflow resets_in_seconds = %d, want 0", oobFacts.ResetsInSeconds)
+	}
+}
+
+type opencodeDetectLimitCase struct {
+	name       string
+	res        Result
+	want       bool
+	wantStop   bool
+	wantReset  string // RFC3339; empty means the zero time
+	wantWindow string // the labelled usage window, empty when none was named
+}
+
+func assertOpencodeDetectLimitCases(t *testing.T, cases []opencodeDetectLimitCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (opencode{}).DetectLimit(tc.res)
+			if got.Limited != tc.want {
+				t.Fatalf("DetectLimit.Limited = %v, want %v (reason %q)", got.Limited, tc.want, got.Reason)
+			}
+			if got.Stop != tc.wantStop {
+				t.Errorf("DetectLimit.Stop = %v, want %v — a hard budget stop must stop, a rolling quota must wait", got.Stop, tc.wantStop)
+			}
+			want := time.Time{}
+			if tc.wantReset != "" {
+				ts, err := time.Parse(time.RFC3339Nano, tc.wantReset)
+				if err != nil {
+					t.Fatalf("bad wantReset %q: %v", tc.wantReset, err)
+				}
+				want = ts
+			}
+			if !got.ResetAt.Equal(want) {
+				t.Errorf("DetectLimit.ResetAt = %v, want %v", got.ResetAt, want)
+			}
+			if got.Window != tc.wantWindow {
+				t.Errorf("DetectLimit.Window = %q, want %q", got.Window, tc.wantWindow)
+			}
+		})
+	}
 }
 
 func TestOpencodeDetectLimit(t *testing.T) {
@@ -143,14 +200,7 @@ func TestOpencodeDetectLimit(t *testing.T) {
 	// harness's own diagnostics (an error event, or stderr) — never the agent's
 	// narration.
 	quotaEvent := opencodeQuotaEventFixture(t)
-	cases := []struct {
-		name       string
-		res        Result
-		want       bool
-		wantStop   bool
-		wantReset  string // RFC3339; empty means the zero time
-		wantWindow string // the labelled usage window, empty when none was named
-	}{
+	assertOpencodeDetectLimitCases(t, []opencodeDetectLimitCase{
 		{"402 payment required (opencode error event)", Result{Stdout: `{"type":"error","error":{"data":{"message":"Payment Required","statusCode":402,"isRetryable":false}}}`}, true, true, "", ""},
 		{"out of credits (error event)", Result{Stdout: `{"type":"error","error":{"data":{"message":"Your account is out of credits"}}}`}, true, true, "", ""},
 		{"insufficient credits (error event)", Result{Stdout: `{"type":"error","error":{"data":{"message":"Insufficient credits to run this request"}}}`}, true, true, "", ""},
@@ -215,6 +265,18 @@ func TestOpencodeDetectLimit(t *testing.T) {
 		// before the second rolling arm it rode the transient ladder instead of a
 		// supervised wait.
 		{"untyped limit with the window AFTER it", Result{Stdout: `{"type":"error","error":{"message":"Your usage limit has been reached (5-hour window)","status":429}}`}, true, false, "", "5-hour"},
+		// Wording-only `cap` cases with no structured usage_limit_reached body,
+		// pinning opencodeRollingQuotaRe independently of opencodeStructuredUsageLimit.
+		{"untyped 5-hour usage cap (no structured body)", Result{Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Your Nexus plan's rolling 5-hour usage cap has been reached.","status":429}}`}, true, false, "", "5-hour"},
+		{"untyped weekly usage cap (no structured body)", Result{Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Your plan's weekly usage cap has been reached.","status":429}}`}, true, false, "", "weekly"},
+		{"untyped daily usage cap (no structured body)", Result{Stderr: "Error: daily usage cap exceeded"}, true, false, "", "daily"},
+		{"untyped free usage cap (no structured body)", Result{Stderr: "Error: Free usage cap reached"}, true, false, "", ""},
+	})
+}
+
+func TestOpencodeDetectLimitStructuredAndScoping(t *testing.T) {
+	quotaEvent := opencodeQuotaEventFixture(t)
+	assertOpencodeDetectLimitCases(t, []opencodeDetectLimitCase{
 		// CLA-752: the STRUCTURED window, read from the provider's response body
 		// that opencode passes through verbatim. The wording deliberately names no
 		// window, so only the structured path can classify these.
@@ -288,32 +350,7 @@ func TestOpencodeDetectLimit(t *testing.T) {
 		// carried on, so there is no limit to wait out.
 		{"quota event recovered by a later step is NOT a limit", Result{Stdout: quotaEvent + "\n" + `{"type":"step_start","part":{"type":"step-start"}}`}, false, false, "", ""},
 		{"clean run", Result{Stdout: opencodeStream}, false, false, "", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := (opencode{}).DetectLimit(tc.res)
-			if got.Limited != tc.want {
-				t.Fatalf("DetectLimit.Limited = %v, want %v (reason %q)", got.Limited, tc.want, got.Reason)
-			}
-			if got.Stop != tc.wantStop {
-				t.Errorf("DetectLimit.Stop = %v, want %v — a hard budget stop must stop, a rolling quota must wait", got.Stop, tc.wantStop)
-			}
-			want := time.Time{}
-			if tc.wantReset != "" {
-				ts, err := time.Parse(time.RFC3339Nano, tc.wantReset)
-				if err != nil {
-					t.Fatalf("bad wantReset %q: %v", tc.wantReset, err)
-				}
-				want = ts
-			}
-			if !got.ResetAt.Equal(want) {
-				t.Errorf("DetectLimit.ResetAt = %v, want %v", got.ResetAt, want)
-			}
-			if got.Window != tc.wantWindow {
-				t.Errorf("DetectLimit.Window = %q, want %q", got.Window, tc.wantWindow)
-			}
-		})
-	}
+	})
 }
 
 // TestOpencodeDetectLimitReadsTheCapturedProviderBody pins WHAT SURVIVES
