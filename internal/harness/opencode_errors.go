@@ -32,9 +32,12 @@ var opencodeGenericLimitRe = regexp.MustCompile(`(?i)usage limit reached` +
 // `provider.quota` and states the reset instant in its message; the loop supervises that wait and
 // re-runs the session once the window lifts, so this must be reported as Limited with Stop UNSET
 // rather than falling through to the transient ladder.
+//
+// `cap` is a limit word too: Fireworks' Nexus plan says "rolling 5-hour usage cap", and matching
+// only limit/quota let that 429 ride the transient ladder (CLA-1070).
 var opencodeRollingQuotaRe = regexp.MustCompile(`(?i)"type": ?"provider\.quota"` +
-	`|\b\d+\s*[- ]?\s*(hour|hr|minute|min)s?\b[^.\n"]{0,40}\blimit\b` +
-	`|\b(?:limit|quota)\b[^.\n"]{0,40}\b\d+\s*[- ]?\s*(hour|hr|minute|min)s?\b` +
+	`|\b\d+\s*[- ]?\s*(hour|hr|minute|min)s?\b[^.\n"]{0,40}\b(?:limit|quota|cap)\b` +
+	`|\b(?:limit|quota|cap)\b[^.\n"]{0,40}\b\d+\s*[- ]?\s*(hour|hr|minute|min)s?\b` +
 	`|\b(session|daily|weekly)\s+usage\s+limit` +
 	// CLA-1024: a FREE-TIER cap ("Free usage limit reached") is a recurring rolling limit like any
 	// other plan window, even untagged: reading it as a depleted paid account stops the whole run on
@@ -52,15 +55,22 @@ var opencodeResetRe = regexp.MustCompile(`(?i)resets?\s+at\s+` +
 // reached. Resets in 4 hours." or "reset in 45m".
 var opencodeResetInRe = regexp.MustCompile(`(?i)resets?\s+in\s+(\d+)\s*(hours?|hrs?|minutes?|mins?|h|m)\b`)
 
-func parseOpencodeReset(s string) time.Time { return parseOpencodeResetAt(s, time.Now()) }
+// opencodeResetOnRe captures a CALENDAR reset stated in prose, e.g. Fireworks' "It resets on
+// December 7, 2026 at 3:06 AM UTC." Only UTC/GMT is accepted: Go fabricates an unknown
+// abbreviation's offset rather than failing, so an unrecognised zone would silently shift the wait.
+var opencodeResetOnRe = regexp.MustCompile(`(?i)resets?\s+on\s+([A-Za-z]+\s+\d{1,2},\s+\d{4})\s+at\s+(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]M)?)\s+(UTC|GMT)\b`)
 
-// parseOpencodeResetAt is parseOpencodeReset with an injectable "now" for testing — the same
-// split parseClaudeResetAt uses.
+// parseOpencodeResetAt resolves the forms a provider states its window in — an RFC3339 instant, a
+// calendar instant in prose, or a duration relative to the drain's "now" — with an injectable
+// "now" for testing, the same split parseClaudeResetAt uses.
 func parseOpencodeResetAt(s string, now time.Time) time.Time {
 	if m := opencodeResetRe.FindStringSubmatch(s); m != nil {
 		if t, err := time.Parse(time.RFC3339Nano, m[1]); err == nil {
 			return t
 		}
+	}
+	if t := parseOpencodeResetOn(s); !t.IsZero() {
+		return t
 	}
 	m := opencodeResetInRe.FindStringSubmatch(s)
 	if m == nil {
@@ -79,6 +89,40 @@ func parseOpencodeResetAt(s string, now time.Time) time.Time {
 	return time.Time{}
 }
 
+// parseOpencodeResetOn resolves a calendar instant stated in prose. A missing zone, an unknown
+// zone, or a value no layout matches is no reset rather than a guessed one.
+func parseOpencodeResetOn(s string) time.Time {
+	m := opencodeResetOnRe.FindStringSubmatch(s)
+	if m == nil {
+		return time.Time{}
+	}
+	stamp := m[1] + " at " + strings.TrimSpace(m[2])
+	for _, layout := range []string{
+		"January 2, 2006 at 3:04 PM",
+		"January 2, 2006 at 3:04:05 PM",
+		"January 2, 2006 at 15:04",
+		"January 2, 2006 at 15:04:05",
+	} {
+		if t, err := time.Parse(layout, stamp); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// opencodeStatedReset resolves the instant the failure says its window lifts, preferring the
+// provider's STRUCTURED fields over its prose: Fireworks states both `resets_at` (unix seconds)
+// and `resets_in_seconds` in its body, and either is more precise than a sentence.
+func opencodeStatedReset(f opencodeErrorFacts, text string, now time.Time) time.Time {
+	if !f.ResetsAt.IsZero() {
+		return f.ResetsAt
+	}
+	if f.ResetsInSeconds > 0 {
+		return now.Add(time.Duration(f.ResetsInSeconds) * time.Second)
+	}
+	return parseOpencodeResetAt(text, now)
+}
+
 func (opencode) DetectLimit(res Result) Limit {
 	// Scan only the harness's own diagnostics, NOT the agent's narration: with --format json the
 	// assistant's text is a {"type":"text"} part on stdout, so a task that merely discusses billing
@@ -91,19 +135,25 @@ func (opencode) DetectLimit(res Result) Limit {
 	}
 	// CLA-752: the provider's own STRUCTURED statement comes before its wording.
 	facts := opencodeErrorFactsOf(res)
+	reset := opencodeStatedReset(facts, text, time.Now())
 	if window, planLimit := opencodeWindowLimit(facts, text); planLimit {
-		return Limit{Limited: true, ResetAt: parseOpencodeReset(text), Reason: "usage_limit", Window: window}
+		return Limit{Limited: true, ResetAt: reset, Reason: "usage_limit", Window: window}
+	}
+	// CLA-1070: Fireworks' Nexus plan states its rolling cap structurally (`usage_limit_reached`)
+	// rather than in opencode's own `provider.quota` type, with the reset as unix seconds.
+	if opencodeStructuredUsageLimit(facts) {
+		return Limit{Limited: true, ResetAt: reset, Reason: "usage_limit", Window: opencodeNamedWindow(text)}
 	}
 	if opencodeSubscriptionLimit(facts, text) {
-		return Limit{Limited: true, ResetAt: parseOpencodeReset(text), Reason: "usage_limit"}
+		return Limit{Limited: true, ResetAt: reset, Reason: "usage_limit"}
 	}
 	// A rolling subscription quota is a LIMIT the loop waits out, so Stop stays false.
 	if opencodeRollingQuotaRe.MatchString(text) {
-		return Limit{Limited: true, ResetAt: parseOpencodeReset(text), Reason: "usage_limit", Window: opencodeNamedWindow(text)}
+		return Limit{Limited: true, ResetAt: reset, Reason: "usage_limit", Window: opencodeNamedWindow(text)}
 	}
 	// The generic exhausted-quota phrasings are a Stop only when nothing makes the limit waitable.
 	if opencodeGenericLimitRe.MatchString(text) {
-		if reset := parseOpencodeReset(text); !reset.IsZero() {
+		if !reset.IsZero() {
 			return Limit{Limited: true, ResetAt: reset, Reason: "usage_limit"}
 		}
 		return Limit{Limited: true, Stop: true, Reason: "budget_exhausted"}
@@ -160,10 +210,22 @@ func opencodeWindowLimit(f opencodeErrorFacts, text string) (window string, plan
 }
 
 // opencodeNamedWindow labels a window the text NAMES, when it names one. The window word only
-// counts inside the limit STATEMENT — the same clause as a limit/quota word (either side of it,
-// since the provider swaps the order).
-var opencodeNamedWindowRe = regexp.MustCompile(`(?i)\b(weekly|daily|5[- ]hour)\b[^.\n"]{0,40}\b(?:usage\s+)?(?:limit|quota)\b` +
-	`|\b(?:usage\s+)?(?:limit|quota)\b[^.\n"]{0,40}\b(weekly|daily|5[- ]hour)\b`)
+// counts inside the limit STATEMENT — the same clause as a limit/quota/cap word (either side of it,
+// since the provider swaps the order). `cap` is here for Fireworks' "rolling 5-hour usage cap".
+var opencodeNamedWindowRe = regexp.MustCompile(`(?i)\b(weekly|daily|5[- ]hour)\b[^.\n"]{0,40}\b(?:usage\s+)?(?:limit|quota|cap)\b` +
+	`|\b(?:usage\s+)?(?:limit|quota|cap)\b[^.\n"]{0,40}\b(weekly|daily|5[- ]hour)\b`)
+
+// opencodeStructuredUsageLimit reports a provider that STRUCTURALLY names its rolling usage cap
+// (`code` or `type` = usage_limit_reached) on a rate-limit failure. Fireworks' Nexus plan sends
+// exactly that, typed by opencode as a plain `provider.rate-limit`, so the wording and quota-type
+// arms both miss it and a 429 otherwise rides the transient ladder (CLA-1070).
+func opencodeStructuredUsageLimit(f opencodeErrorFacts) bool {
+	rateLimited := f.Status == 429 || strings.EqualFold(f.Code, "RATE_LIMITED")
+	if !rateLimited {
+		return false
+	}
+	return strings.EqualFold(f.Code, "usage_limit_reached") || strings.EqualFold(f.Type, "usage_limit_reached")
+}
 
 func opencodeNamedWindow(text string) string {
 	m := opencodeNamedWindowRe.FindStringSubmatch(text)
@@ -191,8 +253,16 @@ type opencodeErrorFacts struct {
 	Status int
 	// Code is the provider body's machine-readable error code, e.g. RATE_LIMITED.
 	Code string
+	// Type is the PROVIDER BODY's own error type, e.g. usage_limit_reached. opencode's event-level
+	// `error.type` is its own class (provider.rate-limit), not the provider's, so it is never read
+	// into this field.
+	Type string
 	// Window is the raw `rateLimit.window` token, when the body carried one.
 	Window string
+	// ResetsAt is the provider's structured reset instant, from a unix-seconds `resets_at`.
+	ResetsAt time.Time
+	// ResetsInSeconds is the provider's structured relative reset, in seconds.
+	ResetsInSeconds int
 }
 
 // opencodeErrorFactsOf reads the structured facts out of a finished Result's terminal error event.
@@ -210,7 +280,7 @@ func opencodeErrorFactsOf(res Result) opencodeErrorFacts {
 	errObj := opencodeJSONObject(ev["error"])
 	dataObj := opencodeJSONObject(errObj["data"])
 
-	f := opencodeMergeFacts(opencodeFactsFromObject(errObj), opencodeFactsFromObject(dataObj))
+	f := opencodeMergeFacts(opencodeFactsFromObject(errObj, false), opencodeFactsFromObject(dataObj, false))
 	for _, raw := range []any{
 		opencodeJSONObject(errObj["response"])["body"],
 		dataObj["responseBody"],
@@ -225,17 +295,22 @@ func opencodeErrorFactsOf(res Result) opencodeErrorFacts {
 		if json.Unmarshal([]byte(body), &decoded) != nil {
 			continue
 		}
-		f = opencodeMergeFacts(f, opencodeFactsFromObject(decoded))
-		// The provider's body is normally an {error:{…}} envelope itself.
-		f = opencodeMergeFacts(f, opencodeFactsFromObject(opencodeJSONObject(decoded["error"])))
+		// The provider's body is normally an {error:{…}} envelope itself. The inner error object is
+		// the more specific record, so its facts win over the envelope's restatements.
+		bodyFacts := opencodeFactsFromObject(decoded, true)
+		if inner := opencodeJSONObject(decoded["error"]); inner != nil {
+			bodyFacts = opencodeMergeFacts(opencodeFactsFromObject(inner, true), bodyFacts)
+		}
+		f = opencodeMergeFacts(f, bodyFacts)
 	}
 	return f
 }
 
-// opencodeFactsFromObject reads the three structured fields out of one decoded JSON object. Absent
-// or wrongly-typed fields stay zero, and a `status` outside the HTTP range is not a status at all
-// (review 1.review-1.5).
-func opencodeFactsFromObject(o map[string]any) opencodeErrorFacts {
+// opencodeFactsFromObject reads the structured fields out of one decoded JSON object. Absent or
+// wrongly-typed fields stay zero, and a `status` outside the HTTP range is not a status at all
+// (review 1.review-1.5). `providerBody` gates the `type` read: at the event level opencode's
+// `error.type` names its own error class, and only a provider body's type is provider evidence.
+func opencodeFactsFromObject(o map[string]any, providerBody bool) opencodeErrorFacts {
 	var f opencodeErrorFacts
 	if n, ok := opencodeJSONNumber(o["status"]); ok && n >= 100 && n <= 599 {
 		f.Status = n
@@ -245,10 +320,21 @@ func opencodeFactsFromObject(o map[string]any) opencodeErrorFacts {
 	if s, ok := o["code"].(string); ok {
 		f.Code = s
 	}
+	if providerBody {
+		if s, ok := o["type"].(string); ok {
+			f.Type = s
+		}
+	}
 	if rl := opencodeJSONObject(o["rateLimit"]); rl != nil {
 		if w, ok := rl["window"].(string); ok {
 			f.Window = w
 		}
+	}
+	if n, ok := opencodeJSONNumber(o["resets_at"]); ok && n > 0 {
+		f.ResetsAt = time.Unix(int64(n), 0).UTC()
+	}
+	if n, ok := opencodeJSONNumber(o["resets_in_seconds"]); ok && n > 0 {
+		f.ResetsInSeconds = n
 	}
 	return f
 }
@@ -261,8 +347,17 @@ func opencodeMergeFacts(base, next opencodeErrorFacts) opencodeErrorFacts {
 	if base.Code == "" {
 		base.Code = next.Code
 	}
+	if base.Type == "" {
+		base.Type = next.Type
+	}
 	if base.Window == "" {
 		base.Window = next.Window
+	}
+	if base.ResetsAt.IsZero() {
+		base.ResetsAt = next.ResetsAt
+	}
+	if base.ResetsInSeconds <= 0 {
+		base.ResetsInSeconds = next.ResetsInSeconds
 	}
 	return base
 }
@@ -371,13 +466,19 @@ var opencodeTransientRe = regexp.MustCompile(`(?i)"type": ?"provider\.rate-limit
 
 func (o opencode) IsTransient(res Result) bool {
 	text := opencodeErrorText(res)
+	facts := opencodeErrorFactsOf(res)
 	// A named stop wins over every retry path below, including the heuristic.
 	if opencodeBudgetRe.MatchString(text) || opencodeRollingQuotaRe.MatchString(text) ||
 		opencodeGenericLimitRe.MatchString(text) || opencodeFatalRe.MatchString(text) {
 		return false
 	}
 	// CLA-752: the same veto for a plan cap stated STRUCTURALLY.
-	if _, planLimit := opencodeWindowLimit(opencodeErrorFactsOf(res), text); planLimit {
+	if _, planLimit := opencodeWindowLimit(facts, text); planLimit {
+		return false
+	}
+	// CLA-1070: and for a provider that STRUCTURALLY names its rolling cap (Fireworks' Nexus
+	// 5-hour window arrives typed provider.rate-limit, so the status arm would otherwise retry it).
+	if opencodeStructuredUsageLimit(facts) {
 		return false
 	}
 	// CLA-700: a session that RECOVERED from its provider errors is not retryable, however its exit
@@ -403,13 +504,18 @@ func (opencode) IsUnclassifiedTransient(res Result) bool {
 		return false
 	}
 	text := opencodeErrorText(res)
+	facts := opencodeErrorFactsOf(res)
 	if opencodeBudgetRe.MatchString(text) || opencodeRollingQuotaRe.MatchString(text) ||
 		opencodeGenericLimitRe.MatchString(text) || opencodeFatalRe.MatchString(text) {
 		return false
 	}
 	// CLA-752: IsTransient's structural veto, for the same reason — the heuristic must not launder a
 	// body-named plan cap into a bounded guess (review 1.review-1.2).
-	if _, planLimit := opencodeWindowLimit(opencodeErrorFactsOf(res), text); planLimit {
+	if _, planLimit := opencodeWindowLimit(facts, text); planLimit {
+		return false
+	}
+	// CLA-1070: the same veto for a body-named rolling cap.
+	if opencodeStructuredUsageLimit(facts) {
 		return false
 	}
 	// CLA-700: the same rule as IsTransient's — a session that recovered from its error events has

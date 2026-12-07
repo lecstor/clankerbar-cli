@@ -124,6 +124,111 @@ func opencodeQuotaEventFixture(t *testing.T) string {
 	return strings.TrimRight(string(b), "\n")
 }
 
+// fireworksNexus429Event is the verbatim 2026-12-07 Fireworks Nexus payload
+// from the headless incident (CLA-1070). opencode types it provider.rate-limit
+// like a burst, but the provider's own body says `usage_limit_reached` and
+// carries the reset as unix `resets_at` plus relative `resets_in_seconds`. The
+// message says "usage cap", not "usage limit", which is why the wording arms
+// missed it and the 429 rode the transient ladder.
+const fireworksNexus429Event = `{"type":"error","error":{"type":"provider.rate-limit","message":"Your Nexus plan's rolling 5-hour usage cap has been reached. It resets on December 7, 2026 at 3:06 AM UTC. Convert to paid Pro to keep going now: https://nexus.fireworks.ai/settings/billing","status":429,"response":{"body":"{\"error\":{\"type\":\"usage_limit_reached\",\"code\":\"usage_limit_reached\",\"message\":\"Your Nexus plan's rolling 5-hour usage cap has been reached. It resets on December 7, 2026 at 3:06 AM UTC. Convert to paid Pro to keep going now: https://nexus.fireworks.ai/settings/billing\",\"param\":null,\"resets_at\":1796612812,\"resets_in_seconds\":15942}}"}}}`
+
+// TestOpencodeDetectLimitFireworksNexusCap pins the verbatim 2026-12-07 Fireworks
+// Nexus 429 (CLA-1070) end to end: the classifier must read the provider body's
+// structured `usage_limit_reached` and its `resets_at`, label the 5-hour window,
+// and stay mutually exclusive with the transient classifier (CLA-381) so the
+// route cools until the reset instead of being retried and reclaim-charged.
+func TestOpencodeDetectLimitFireworksNexusCap(t *testing.T) {
+	res := Result{Stdout: fireworksNexus429Event}
+
+	facts := opencodeErrorFactsOf(res)
+	if facts.Status != 429 {
+		t.Errorf("facts.Status = %d, want 429", facts.Status)
+	}
+	if facts.Code != "usage_limit_reached" || facts.Type != "usage_limit_reached" {
+		t.Errorf("facts code/type = %q/%q, want usage_limit_reached from the provider body", facts.Code, facts.Type)
+	}
+	wantReset := time.Unix(1796612812, 0).UTC()
+	if !facts.ResetsAt.Equal(wantReset) {
+		t.Errorf("facts.ResetsAt = %v, want %v (the body's resets_at)", facts.ResetsAt, wantReset)
+	}
+	if facts.ResetsInSeconds != 15942 {
+		t.Errorf("facts.ResetsInSeconds = %d, want 15942", facts.ResetsInSeconds)
+	}
+
+	lim := (opencode{}).DetectLimit(res)
+	if !lim.Limited {
+		t.Fatal("DetectLimit.Limited = false — the Nexus cap rode the transient ladder")
+	}
+	if lim.Stop {
+		t.Error("DetectLimit.Stop = true — the 5-hour window lifts, so the loop waits it out")
+	}
+	if lim.Reason != "usage_limit" {
+		t.Errorf("Reason = %q, want usage_limit", lim.Reason)
+	}
+	if lim.Window != "5-hour" {
+		t.Errorf("Window = %q, want 5-hour (the message states a rolling 5-hour usage cap)", lim.Window)
+	}
+	if !lim.ResetAt.Equal(wantReset) {
+		t.Errorf("ResetAt = %v, want %v (the exact resets_at instant)", lim.ResetAt, wantReset)
+	}
+	// CLA-381 mutual exclusion: the classifier that would retry the same 429 must
+	// veto exactly what DetectLimit claims.
+	if (opencode{}).IsTransient(res) {
+		t.Error("IsTransient = true for the Nexus cap — the route would be retried instead of cooled until resets_at")
+	}
+	if (opencode{}).IsUnclassifiedTransient(res) {
+		t.Error("IsUnclassifiedTransient = true for the Nexus cap")
+	}
+}
+
+// The structural fields are sufficient on their own: a body that names
+// usage_limit_reached classifies as a wait even when neither the message nor the
+// body labels a window, and a missing `resets_at` falls back to
+// `resets_in_seconds` rather than dropping the stated reset.
+func TestOpencodeStructuredUsageLimit(t *testing.T) {
+	const structuredOnly = `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limited","status":429,"response":{"body":"{\"error\":{\"code\":\"usage_limit_reached\",\"resets_at\":1796612812}}"}}}`
+	const typeOnly = `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limited","status":429,"response":{"body":"{\"error\":{\"type\":\"usage_limit_reached\"}}"}}}`
+
+	for _, tc := range []struct {
+		name   string
+		stdout string
+	}{
+		{"code only", structuredOnly},
+		{"type only", typeOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Result{Stdout: tc.stdout}
+			lim := (opencode{}).DetectLimit(res)
+			if !lim.Limited || lim.Stop {
+				t.Fatalf("DetectLimit = %+v, want a waitable limit", lim)
+			}
+			if lim.Reason != "usage_limit" {
+				t.Errorf("Reason = %q, want usage_limit", lim.Reason)
+			}
+			if lim.Window != "" {
+				t.Errorf("Window = %q, want empty: the failure names no window", lim.Window)
+			}
+			if (opencode{}).IsTransient(res) {
+				t.Error("IsTransient = true on a structured usage_limit_reached")
+			}
+		})
+	}
+
+	// resets_in_seconds is the fallback when the absolute field is absent.
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	if got, want := opencodeStatedReset(opencodeErrorFacts{ResetsInSeconds: 15942}, "", now), now.Add(15942*time.Second); !got.Equal(want) {
+		t.Errorf("opencodeStatedReset(resets_in_seconds) = %v, want %v", got, want)
+	}
+	// resets_at outranks the relative field.
+	if got, want := opencodeStatedReset(opencodeErrorFacts{ResetsAt: time.Unix(1796612812, 0).UTC(), ResetsInSeconds: 15942}, "", now), time.Unix(1796612812, 0).UTC(); !got.Equal(want) {
+		t.Errorf("opencodeStatedReset(prefers resets_at) = %v, want %v", got, want)
+	}
+	// With no structured field, the prose is still read.
+	if got, want := opencodeStatedReset(opencodeErrorFacts{}, "It resets on December 7, 2026 at 3:06 AM UTC.", now), time.Date(2026, 12, 7, 3, 6, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("opencodeStatedReset(calendar prose) = %v, want %v", got, want)
+	}
+}
+
 func TestOpencodeDetectLimit(t *testing.T) {
 	// DetectLimit recognizes two shapes, and Stop is what separates them: a HARD
 	// budget/credit exhaustion (Stop — no reset to wait for) and a ROLLING
@@ -260,6 +365,11 @@ func TestOpencodeDetectLimit(t *testing.T) {
 		{"subscription usage limit with a stated reset", Result{Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"You've exceeded your subscription usage limit. Your limit resets at 2026-11-20T03:00:00Z.","status":429}}`}, true, false, "2026-11-20T03:00:00Z", ""},
 		{"subscription wording without a 429 or RATE_LIMITED is not a limit", Result{Stdout: `{"type":"error","error":{"message":"You've exceeded your subscription rate limits.","status":500}}`}, false, false, "", ""},
 		{"burst rate limit naming no subscription stays transient", Result{Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limit reached for requests","status":429}}`}, false, false, "", ""},
+		// CLA-1070: Fireworks' Nexus plan types its rolling cap provider.rate-limit,
+		// phrases it "usage cap", and states the reset structurally. It is a wait,
+		// labelled by the 5-hour window, with the exact epoch reset.
+		{"Fireworks Nexus 5-hour usage cap (verbatim)", Result{Stdout: fireworksNexus429Event}, true, false, "2026-12-07T03:06:52Z", "5-hour"},
+		{"structured usage_limit_reached code", Result{Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limited","status":429,"response":{"body":"{\"error\":{\"code\":\"usage_limit_reached\",\"resets_at\":1796612812}}"}}}`}, true, false, "2026-12-07T03:06:52Z", ""},
 		// A plain 429 rate limit names no window: still transient, not a limit.
 		{"429 is transient not the cap", Result{Stdout: `{"type":"error","error":{"data":{"statusCode":429,"isRetryable":true}}}`}, false, false, "", ""},
 		{"agent narration about credits is NOT a stop", Result{Stdout: `{"type":"text","part":{"type":"text","text":"The billing note says the account is out of credits and hit its monthly limit."}}`}, false, false, "", ""},
@@ -439,6 +549,9 @@ func TestParseOpencodeResetAt(t *testing.T) {
 		{"relative short hours", "resets in 5h", now.Add(5 * time.Hour)},
 		{"relative minutes", "Your limit reset in 45m", now.Add(45 * time.Minute)},
 		{"relative minutes spelled out", "resets in 30 minutes", now.Add(30 * time.Minute)},
+		// Fireworks states a calendar instant in prose beside its structured fields.
+		{"calendar prose instant", "Your Nexus plan's rolling 5-hour usage cap has been reached. It resets on December 7, 2026 at 3:06 AM UTC.", time.Date(2026, 12, 7, 3, 6, 0, 0, time.UTC)},
+		{"calendar prose with an unknown zone is not a reset", "It resets on December 7, 2026 at 3:06 AM PST.", time.Time{}},
 		{"nothing stated", "Usage limit reached.", time.Time{}},
 		{"a zero window is not a reset", "resets in 0 minutes", time.Time{}},
 	}
@@ -465,6 +578,7 @@ func TestOpencodeNamedWindow(t *testing.T) {
 		{"daily after the limit word", "Your usage limit has been reached (daily window)", "daily"},
 		{"5-hour before the limit word", "You've reached your 5-hour limit", "5-hour"},
 		{"5 hour spelled out", "Your 5 hour usage limit has been reached", "5-hour"},
+		{"5-hour usage cap (Fireworks wording)", "Your Nexus plan's rolling 5-hour usage cap has been reached", "5-hour"},
 		{"a duration that is not a plan window", "You have reached your 30-minute usage limit", ""},
 		{"session is not a plan window", "You have reached your session usage limit", ""},
 		{"a stray window word outside the limit statement", `{"type":"error","error":{"message":"Rate limit reached.","session":"weekly-report"}}`, ""},
@@ -584,6 +698,11 @@ func TestOpencodeIsTransient(t *testing.T) {
 		// rolling-quota arm vetoes that, and the loop's DetectLimit branch is what
 		// actually waits the window out.
 		{"rolling 5-hour quota is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: opencodeQuotaEventFixture(t)}, false},
+		// CLA-1070: Fireworks' Nexus cap arrives typed provider.rate-limit — the
+		// status arm alone would call it a retryable burst. The provider body's
+		// usage_limit_reached and the 5-hour usage cap wording must both veto it.
+		{"Fireworks Nexus 5-hour usage cap is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: fireworksNexus429Event}, false},
+		{"structured usage_limit_reached body is NOT transient", Result{ExitCode: 1, UsageReported: true, Stdout: `{"type":"error","error":{"type":"provider.rate-limit","message":"Rate limited","status":429,"response":{"body":"{\"error\":{\"code\":\"usage_limit_reached\"}}"}}}`}, false},
 		// Review 1.review-1.2: a plan cap whose only signal is the STRUCTURED
 		// window in the provider's body is a limit the loop WAITS out. DetectLimit
 		// says so from the same window arm; this classifier must agree, or a
