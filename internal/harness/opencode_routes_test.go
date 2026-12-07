@@ -170,6 +170,44 @@ func TestOpencodeInvokeSwitchesRouteOnASubscriptionRateLimit(t *testing.T) {
 	}
 }
 
+// CLA-1070: the verbatim Fireworks Nexus 429 is typed provider.rate-limit, but its
+// provider body names usage_limit_reached and carries the reset epoch. It must
+// switch routes with the exact reset on the fallback report, so the driver cools
+// the route until then instead of marking it a short provider_error cooldown.
+func TestOpencodeInvokeSwitchesRouteOnFireworksNexusCap(t *testing.T) {
+	// The incident event carries no session id; the route walk needs one to resume.
+	event := strings.Replace(fireworksNexus429Event, `{"type":"error",`, `{"type":"error","sessionID":"ses_live",`, 1)
+	script, logPath := routeStubScript(t, strings.ReplaceAll(event, "'", `'\''`))
+	opencodeStub(t, script)
+
+	res, err := (opencode{}).Invoke(context.Background(), Invocation{
+		Prompt: "Work.",
+		Model:  routeFree,
+		Routes: []string{routeFree, routePaid},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	calls := stubCalls(t, logPath)
+	if len(calls) != 2 {
+		t.Fatalf("the stub ran %d times, want 2 (the capped route + one continuation):\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+	if !strings.Contains(calls[1], "-s ses_live") || !strings.Contains(calls[1], "--model "+routePaid) {
+		t.Errorf("the cap did not resume the same session on the next route: %s", calls[1])
+	}
+	_, finished, fallbacks := RouteFallbacks(res)
+	if finished != routePaid || len(fallbacks) != 1 {
+		t.Fatalf("route report finished=%q fallbacks=%+v, want the paid route with one fallback", finished, fallbacks)
+	}
+	fb := fallbacks[0]
+	if fb.Route != routeFree || fb.Next != routePaid || fb.Reason != "usage_limit" {
+		t.Errorf("fallback = %+v, want free -> paid (usage_limit)", fb)
+	}
+	if want := time.Unix(1796612812, 0).UTC(); !fb.ResetAt.Equal(want) {
+		t.Errorf("ResetAt = %v, want the body's exact resets_at %v", fb.ResetAt, want)
+	}
+}
+
 // A transient provider error is now a route failure: the next configured route resumes
 // the SAME session, because a route that dies transiently would only be retried into
 // the same failure on this one.
