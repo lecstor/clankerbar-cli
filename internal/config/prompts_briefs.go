@@ -46,7 +46,10 @@ const unverifiedReviewBrief = "You are PHASE " + PhaseNumberPlaceholder + " of "
 	", or fetch it) and confirm it carries phase 1's work. If the branch is not on the origin remote, phase 1 did " +
 	"NOT deliver: report the failed hand-off in your outcome and hand the task over for a human decision — do not " +
 	"review a phantom diff. If the remote still cannot be read, the hand-off could not be verified: say exactly " +
-	"that in your outcome and hand the task over as the terminal step below requires — do not invent work. If the " +
+	"that in your outcome and hand the task over as the terminal step below requires — do not invent work. In " +
+	"that state the terminal step's delivery rule is qualified: the pushed tip cannot be confirmed, so send as " +
+	"delivery.commit the full 40-char HEAD SHA `git rev-parse HEAD` shows in the worktree you have, and say in " +
+	"your outcome that it could not be confirmed against origin. If the " +
 	"branch is there, work in the worktree for branch " + PhaseBranchPlaceholder +
 	" recorded on the task, and never commit to the repo's PR base branch (" + PhasePRBasePlaceholder + ") - a session whose cwd is already " +
 	"the main checkout sitting on that branch is not a decision to commit where you are, it is this failure mode. Read " +
@@ -387,7 +390,7 @@ const verifyTerminalStep = " FINALLY, and this is the step that ENDS the phase. 
 	"If NO MUST remains open: FIRST confirm the branch is pushed (push any fix commit that is still local) and " +
 	"open a PR targeting the repo's PR base branch (" + PhasePRBasePlaceholder + ") if none exists for the branch." +
 	prTitleTaskRefRule +
-	worktreeReclaimStep + " THEN carry the hand-over in ONE call: submit_for_review(taskId, runId, closeRound: <the round the append " +
+	handOverDeliveryCapture + worktreeReclaimStep + " THEN carry the hand-over in ONE call: submit_for_review(taskId, runId, closeRound: <the round the append " +
 	"returned>, risk: { touches: [...] }, " + handOverDeliveryShape + "). The close rides the hand-over's atomic write, which is the only order the plane accepts: once " +
 	"the task leaves in_progress this run can no longer close the round. Do NOT send an outcome in that call: " +
 	"your own sealed record makes the plane refuse a sealed holder's outcome write (review_sealed), and the fix " +

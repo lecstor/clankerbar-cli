@@ -56,7 +56,9 @@ func TestSessionHandOverBriefsDeclareTheDelivery(t *testing.T) {
 	}
 
 	// The rule's load-bearing facts: a full 40-char SHA read after the push, the pushed tip it
-	// must be (never the pre-fix SHA), and the two refusal names that tell a session the cost.
+	// must be (never the pre-fix SHA), and the refusal names that tell a session the cost - the
+	// post-call ci_head_moved strand, and the pre-fix stale_delivery_commit refusal whose remedy
+	// is to re-issue with the post-fix HEAD.
 	for _, want := range []string{
 		"full 40-char HEAD SHA",
 		"`git rev-parse HEAD`",
@@ -65,6 +67,8 @@ func TestSessionHandOverBriefsDeclareTheDelivery(t *testing.T) {
 		"per-batch CI",
 		"no_delivery_commit",
 		"ci_head_moved",
+		"stale_delivery_commit",
+		"re-issue that call with the post-fix HEAD",
 		`"#123"`,
 	} {
 		if !strings.Contains(handOverDeliveryRule, want) {
@@ -86,9 +90,54 @@ func TestSessionHandOverBriefsDeclareTheDelivery(t *testing.T) {
 		}
 	}
 
+	// The read must be ordered BEFORE the reclaim in the text, not only named in the rule that
+	// follows it: the reclaim deletes the only tree the SHA can be read from, and a session that
+	// reads top-to-bottom otherwise runs `git rev-parse HEAD` in the PR base checkout it moves to
+	// for the removal - the stranded-task defect this argument exists to remove.
+	for name, text := range map[string]string{
+		"review terminal step": reviewTerminalStep,
+		"verify terminal step": verifyTerminalStep,
+	} {
+		if !strings.Contains(text, handOverDeliveryCapture) {
+			t.Errorf("the %s does not carry the delivery capture step:\n%s", name, text)
+		}
+		readIdx, removeIdx := strings.Index(text, "`git rev-parse HEAD`"), strings.Index(text, "git worktree remove")
+		if readIdx == -1 || removeIdx == -1 || !(readIdx < removeIdx) {
+			t.Errorf("the %s reads the delivery SHA only after the worktree removal (read %d, remove %d):\n%s",
+				name, readIdx, removeIdx, text)
+		}
+	}
+
+	// The unverified path's own anticipated state is an unreadable origin, which makes the pushed
+	// tip unknowable: the rule the brief inherits must be qualified there, or the session has to
+	// choose between two instructions it cannot both satisfy.
+	for _, want := range []string{"as delivery.commit", "could not be confirmed against origin"} {
+		if !strings.Contains(unverifiedReviewBrief, want) {
+			t.Errorf("unverifiedReviewBrief does not qualify the delivery rule for an unreadable origin (%q):\n%s",
+				want, unverifiedReviewBrief)
+		}
+	}
+
+	// A runner-claimed handoff successor never calls submit_for_review - the runner records the
+	// delivery from origin itself - so the shipped argument has to be stripped, not inherited
+	// beside the runner's own prohibition.
+	for name, cont := range map[string]string{
+		"review": RunnerHandoffContinuation(HandoffContinuation(ReviewPhaseName)),
+		"fix":    RunnerHandoffContinuation(HandoffContinuation(FixPhaseName)),
+	} {
+		for _, banned := range []string{handOverDeliveryCapture, handOverDeliveryShape, handOverDeliveryRule} {
+			if strings.Contains(cont, banned) {
+				t.Errorf("the runner %s handoff continuation still carries %q, but its successor never hands over:\n%s",
+					name, banned, cont)
+			}
+		}
+	}
+
 	// The branchless endings have no commit and no PR to declare: sending a delivery there would
 	// name a branch the task does not have. The fix-verify shape is branch-shaped but stops
 	// holding the task - the verification round owns the hand-over - so it declares nothing either.
+	// Pin the exact texts the code path carries, not one spelling of the argument: prose that
+	// discusses delivery.commit would slip past a single-string check.
 	for name, text := range map[string]string{
 		"no-code review terminal step": noCodeReviewTerminalStep,
 		"no-code verify terminal step": noCodeVerifyTerminalStep,
@@ -99,9 +148,11 @@ func TestSessionHandOverBriefsDeclareTheDelivery(t *testing.T) {
 		"no-code fix brief":            noCodeFixBrief,
 		"no-code fix-verify brief":     noCodeFixVerifyBrief,
 	} {
-		if strings.Contains(text, "delivery: {") || strings.Contains(text, "no_delivery_commit") {
-			t.Errorf("the %s prescribes a delivery, but its hand-over has no commit or PR to declare:\n%s",
-				name, text)
+		for _, banned := range []string{handOverDeliveryCapture, handOverDeliveryShape, handOverDeliveryRule} {
+			if strings.Contains(text, banned) {
+				t.Errorf("the %s prescribes a delivery, but its hand-over has no commit or PR to declare:\n%s",
+					name, text)
+			}
 		}
 	}
 }

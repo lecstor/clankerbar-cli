@@ -26,11 +26,20 @@ const prTitleTaskRefRule = " Its title MUST carry the task ref " + PhaseTaskRefP
 	"e.g. `feat(...): ... (MAK-482)`, or as a prefix, e.g. `MAK-482: ...` - so the PR is matched back to " +
 	"this task."
 
+// handOverDeliveryCapture is the read the delivery depends on, stated where it must happen rather
+// than only in the hand-over call that follows the reclaim. The SHA exists only in the worktree,
+// so a session that first reads it in the final call has already moved to the PR base checkout
+// for the reclaim and sends that HEAD - re-creating the stranded task the argument prevents.
+const handOverDeliveryCapture = " Once the branch is pushed and the PR is open, note the full 40-char HEAD SHA " +
+	"`git rev-parse HEAD` shows in the worktree - the hand-over below names it as the delivery's commit, and the " +
+	"reclaim that follows deletes the tree it can only be read from."
+
 // handOverDeliveryShape is the delivery argument a session-claimed code hand-over declares: the
 // pushed head the plane's per-batch CI arm matches a trusted report's head against, and the PR
 // that head sits on. A runner-claimed hand-over does not send it - the runner records the same
-// two facts from origin itself before submit_for_review (internal/loop/pr_handover.go, CLA-1046).
-const handOverDeliveryShape = "delivery: { commit: \"<the full 40-char HEAD SHA `git rev-parse HEAD` shows after the push>\", pr: \"#<n>\" }"
+// two facts from origin itself before submit_for_review (internal/loop/pr_handover.go, CLA-1046) -
+// and RunnerHandoffContinuation strips it from a shipped continuation for that reason.
+const handOverDeliveryShape = "delivery: { commit: \"<the full 40-char HEAD SHA you noted before the reclaim>\", pr: \"#<n>\" }"
 
 // handOverDeliveryRule is the why beside the argument: the commit must be the POST-fix pushed
 // head, captured before the reclaim deletes the tree, because a null or pre-fix SHA fails the
@@ -39,13 +48,15 @@ const handOverDeliveryRule = " The delivery's commit MUST be the full 40-char HE
 	"shows in the worktree after the last push and before the reclaim above - the pushed tip, never a " +
 	"local-only or pre-fix SHA - because the plane's per-batch CI arm matches it against the trusted report's " +
 	"head: a null commit fails as `no_delivery_commit` and a stale one as `ci_head_moved`, either stranding a " +
-	"clean task in in_review. Its pr is the number of the PR you just confirmed open, e.g. \"#123\", not its URL."
+	"clean task in in_review, and a provably pre-fix SHA is refused at the call itself as " +
+	"`stale_delivery_commit` - re-issue that call with the post-fix HEAD. Its pr is the number of the PR you " +
+	"just confirmed open, e.g. \"#123\", not its URL."
 
 // reviewTerminalStep is the review phase's LAST instruction, kept as a constant so its position can
 // be pinned by a test and not only its wording. Position is the property that failed.
 const reviewTerminalStep = " Then COMMIT and PUSH the fixes. Open a PR targeting the repo's PR base " +
 	"branch (" + PhasePRBasePlaceholder + ") if no PR exists yet for this branch - push, then the PR, in that order, before the " +
-	"hand-off below." + prTitleTaskRefRule + worktreeReclaimStep +
+	"hand-off below." + prTitleTaskRefRule + handOverDeliveryCapture + worktreeReclaimStep +
 	" FINALLY, and this is the step that ENDS the phase: hand the task over with " +
 	"submit_for_review(taskId, runId, outcome: ..., risk: { touches: [...] }, " + handOverDeliveryShape + "), where the outcome MUST carry a " +
 	"**Tests** section saying what you actually verified - without one the plane REFUSES the call, so a " +

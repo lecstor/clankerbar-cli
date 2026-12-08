@@ -2819,6 +2819,13 @@ section note.
 > the backstop the 2026-09-24 decision accepted for the narrow loosening of
 > CLA-457 (a session that recorded a branch it never pushed, during an outage,
 > still reaches a review phase).
+>
+> CLA-1067: when the remote cannot be read at all, the terminal step's delivery
+> rule is qualified here, because that state makes the pushed tip unknowable by
+> construction. The session sends the full HEAD SHA it has as
+> `delivery.commit` and says in its outcome that it could not be confirmed
+> against origin, rather than choosing between an unverifiable SHA and
+> withholding the hand-over the brief requires.
 
 ### reviewGateScope
 
@@ -3363,7 +3370,13 @@ section note.
 > fails as no_delivery_commit, a pre-fix one as ci_head_moved, and either
 > strands a clean task in in_review (SNI-139, SNI-142, SNI-120). So the SHA is
 > required to be the POST-fix pushed tip, read from the worktree before the
-> reclaim deletes the tree it is read from.
+> reclaim deletes the tree it is read from. The capture is its own sentence
+> ahead of the reclaim in the step's text, not only inside the rule that follows
+> it: a session reading top-to-bottom otherwise runs `git rev-parse HEAD` after
+> moving to the PR base checkout for the reclaim, and declares that HEAD. A
+> provably pre-fix SHA is now refused at the call itself as
+> `stale_delivery_commit` (CLA-1065), so the rule names its remedy - re-issue
+> with the post-fix HEAD - beside the two stranded-task codes.
 
 ### reviewOnlyTerminalStep
 
