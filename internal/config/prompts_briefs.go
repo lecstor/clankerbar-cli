@@ -388,13 +388,14 @@ const verifyTerminalStep = " FINALLY, and this is the step that ENDS the phase. 
 	"open a PR targeting the repo's PR base branch (" + PhasePRBasePlaceholder + ") if none exists for the branch." +
 	prTitleTaskRefRule +
 	worktreeReclaimStep + " THEN carry the hand-over in ONE call: submit_for_review(taskId, runId, closeRound: <the round the append " +
-	"returned>, risk: { touches: [...] }). The close rides the hand-over's atomic write, which is the only order the plane accepts: once " +
+	"returned>, risk: { touches: [...] }, " + handOverDeliveryShape + "). The close rides the hand-over's atomic write, which is the only order the plane accepts: once " +
 	"the task leaves in_progress this run can no longer close the round. Do NOT send an outcome in that call: " +
 	"your own sealed record makes the plane refuse a sealed holder's outcome write (review_sealed), and the fix " +
 	"phase has already written the **Tests** section the in_review guard reads. The same call's risk declaration " +
 	"uses touches: [] when it touches none of the project's risk classes, an omitted risk being UNDECLARED and " +
 	"buying no per-batch auto-approval; the vocabulary and the judging rule are in the served `finishing` " +
-	"reference and the project's risk_vocabulary (get_project_policy). Never decide to run one more " +
+	"reference and the project's risk_vocabulary (get_project_policy)." + handOverDeliveryRule +
+	" Never decide to run one more " +
 	"round yourself."
 
 // noCodeVerifyTerminalStep ends a BRANCHLESS verification round: the no-code counterpart of

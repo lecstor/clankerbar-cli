@@ -26,18 +26,34 @@ const prTitleTaskRefRule = " Its title MUST carry the task ref " + PhaseTaskRefP
 	"e.g. `feat(...): ... (MAK-482)`, or as a prefix, e.g. `MAK-482: ...` - so the PR is matched back to " +
 	"this task."
 
+// handOverDeliveryShape is the delivery argument a session-claimed code hand-over declares: the
+// pushed head the plane's per-batch CI arm matches a trusted report's head against, and the PR
+// that head sits on. A runner-claimed hand-over does not send it - the runner records the same
+// two facts from origin itself before submit_for_review (internal/loop/pr_handover.go, CLA-1046).
+const handOverDeliveryShape = "delivery: { commit: \"<the full 40-char HEAD SHA `git rev-parse HEAD` shows after the push>\", pr: \"#<n>\" }"
+
+// handOverDeliveryRule is the why beside the argument: the commit must be the POST-fix pushed
+// head, captured before the reclaim deletes the tree, because a null or pre-fix SHA fails the
+// per-batch CI match and strands a clean task in in_review.
+const handOverDeliveryRule = " The delivery's commit MUST be the full 40-char HEAD SHA `git rev-parse HEAD` " +
+	"shows in the worktree after the last push and before the reclaim above - the pushed tip, never a " +
+	"local-only or pre-fix SHA - because the plane's per-batch CI arm matches it against the trusted report's " +
+	"head: a null commit fails as `no_delivery_commit` and a stale one as `ci_head_moved`, either stranding a " +
+	"clean task in in_review. Its pr is the number of the PR you just confirmed open, e.g. \"#123\", not its URL."
+
 // reviewTerminalStep is the review phase's LAST instruction, kept as a constant so its position can
 // be pinned by a test and not only its wording. Position is the property that failed.
 const reviewTerminalStep = " Then COMMIT and PUSH the fixes. Open a PR targeting the repo's PR base " +
 	"branch (" + PhasePRBasePlaceholder + ") if no PR exists yet for this branch - push, then the PR, in that order, before the " +
 	"hand-off below." + prTitleTaskRefRule + worktreeReclaimStep +
 	" FINALLY, and this is the step that ENDS the phase: hand the task over with " +
-	"submit_for_review(taskId, runId, outcome: ..., risk: { touches: [...] }), where the outcome MUST carry a " +
+	"submit_for_review(taskId, runId, outcome: ..., risk: { touches: [...] }, " + handOverDeliveryShape + "), where the outcome MUST carry a " +
 	"**Tests** section saying what you actually verified - without one the plane REFUSES the call, so a " +
 	"session that leaves it out has not handed anything over. The same call's risk declaration uses touches: [] " +
 	"when it touches none of the project's risk classes, an omitted risk being UNDECLARED and buying no " +
 	"per-batch auto-approval; the vocabulary and the judging rule are in the served `finishing` reference and " +
-	"the project's risk_vocabulary (get_project_policy). Ending this session while you still hold the " +
+	"the project's risk_vocabulary (get_project_policy)." + handOverDeliveryRule +
+	" Ending this session while you still hold the " +
 	"task is this phase FAILING, not finishing: the work you pushed then gets rediscovered and paid for a " +
 	"second time by whoever takes it over. The ONLY exception is a declared handoff."
 
