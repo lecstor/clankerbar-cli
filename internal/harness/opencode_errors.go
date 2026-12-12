@@ -131,9 +131,9 @@ func parseOpencodeResetOn(s string) time.Time {
 
 // opencodeStatedReset resolves the instant the failure says its window lifts, preferring the
 // provider's STRUCTURED fields over its prose: Fireworks states both `resets_at` (unix seconds)
-// and `resets_in_seconds` in its body, either more precise than a sentence, and OpenCode Go's
-// monthly cap states only `retryAfterMs` because its prose ("resets in 2d 17h") is a compound
-// duration the prose parsers do not read.
+// and `resets_in_seconds` in its body, and either is more precise than a sentence. OpenCode Go's
+// monthly cap states its reset only as `retryAfterMs`, because its prose ("resets in 2d 17h") is a
+// compound duration the prose parsers do not read.
 func opencodeStatedReset(f opencodeErrorFacts, text string, now time.Time) time.Time {
 	if !f.ResetsAt.IsZero() {
 		return f.ResetsAt
