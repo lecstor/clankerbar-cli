@@ -89,13 +89,14 @@ func TestOpencodeDetectLimitGoMonthlyCap(t *testing.T) {
 	}
 }
 
-// A monthly cap with NO stated reset keeps the pre-CLA-1071 hard stop: with no
-// instant to wait for, the route is sidelined until an operator acts. The
-// genuine hard stops stay Stop even when the event also carries a reset.
-func TestOpencodeDetectLimitMonthlyCapWithoutResetStaysStop(t *testing.T) {
+// A monthly cap is a window only when the event states when it lifts. With no
+// stated reset it keeps the pre-CLA-1071 hard stop, because there is no instant
+// to wait for; the genuine hard stops stay Stop even beside a stated reset.
+func TestOpencodeDetectLimitMonthlyCapWindows(t *testing.T) {
 	const noReset = `{"type":"error","error":{"type":"provider.go-limit","message":"OpenCode Go monthly usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.","status":429,"response":{"body":"{\"type\":\"error\",\"error\":{\"type\":\"GoUsageLimitError\",\"message\":\"OpenCode Go usage limit reached (monthly).\"},\"metadata\":{\"limitName\":\"monthly\",\"product\":\"go\"}}"}}}`
 	assertOpencodeDetectLimitCases(t, []opencodeDetectLimitCase{
 		{"monthly cap with no stated reset", Result{Stdout: noReset}, true, true, "", ""},
+		{"monthly cap with a prose reset", Result{Stdout: `{"type":"error","error":{"message":"You have reached your monthly usage limit. Your limit resets at 2027-01-01T00:00:00Z","status":429}}`}, true, false, "2027-01-01T00:00:00Z", "monthly"},
 		{"402 carrying a reset stays a Stop", Result{Stdout: `{"type":"error","error":{"message":"Payment Required","status":402,"retryAfterMs":235417000}}`}, true, true, "", ""},
 		{"out of credits with a monthly reset stays a Stop", Result{Stdout: `{"type":"error","error":{"message":"You are out of credits; monthly usage limit resets at 2027-01-01T00:00:00Z","status":429}}`}, true, true, "", ""},
 	})
@@ -191,6 +192,15 @@ func TestOpencodeStructuredUsageLimit(t *testing.T) {
 	// resets_at outranks the relative field.
 	if got, want := opencodeStatedReset(opencodeErrorFacts{ResetsAt: time.Unix(1796612812, 0).UTC(), ResetsInSeconds: 15942}, "", now), time.Unix(1796612812, 0).UTC(); !got.Equal(want) {
 		t.Errorf("opencodeStatedReset(prefers resets_at) = %v, want %v", got, want)
+	}
+	// CLA-1071: retryAfterMs is a structured relative reset too, read after the provider body's own
+	// fields and ahead of prose.
+	const retryAfterEvent = `{"type":"error","error":{"status":429,"retryAfterMs":235417000}}`
+	if got := opencodeErrorFactsOf(Result{Stdout: retryAfterEvent}).RetryAfterMs; got != 235417000 {
+		t.Errorf("facts.RetryAfterMs = %d, want 235417000", got)
+	}
+	if got, want := opencodeStatedReset(opencodeErrorFacts{RetryAfterMs: 235417000}, "", now), now.Add(235417000*time.Millisecond); !got.Equal(want) {
+		t.Errorf("opencodeStatedReset(retryAfterMs) = %v, want %v", got, want)
 	}
 	// With no structured field, the prose is still read.
 	if got, want := opencodeStatedReset(opencodeErrorFacts{}, "It resets on December 7, 2026 at 3:06 AM UTC.", now), time.Date(2026, 12, 7, 3, 6, 0, 0, time.UTC); !got.Equal(want) {
