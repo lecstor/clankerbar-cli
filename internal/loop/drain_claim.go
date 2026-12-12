@@ -194,6 +194,9 @@ func (s *drainSeq) worktreeRefusal(ctx context.Context, b *plane.TaskBrief) stri
 		s.clearPreClaimOrigin()
 		return ""
 	}
+	if reason != "" && b.AwaitingMerge && facts.Known && !facts.OnOrigin && s.mergedCloseOutOffer(ctx, b, checkout) {
+		reason = ""
+	}
 	if facts.Known {
 		s.preClaimOrigin = facts
 		s.preClaimTask = b.ID
