@@ -208,6 +208,43 @@ func TestOpencodeInvokeSwitchesRouteOnFireworksNexusCap(t *testing.T) {
 	}
 }
 
+// CLA-1071: OpenCode Go's monthly cap states when it lifts (retryAfterMs), so an
+// in-session fallback must report usage_limit with that reset — the driver marks
+// the route until then rather than Stop-sidelining it until RELOAD, which left
+// the fleet waiting after the shared cap had already reset.
+func TestOpencodeInvokeSwitchesRouteOnGoMonthlyCap(t *testing.T) {
+	// The incident event carries no session id; the route walk needs one to resume.
+	event := strings.Replace(opencodeGoMonthlyCapEvent, `{"type":"error",`, `{"type":"error","sessionID":"ses_live",`, 1)
+	script, logPath := routeStubScript(t, strings.ReplaceAll(event, "'", `'\''`))
+	opencodeStub(t, script)
+
+	before := time.Now()
+	res, err := (opencode{}).Invoke(context.Background(), Invocation{
+		Prompt: "Work.",
+		Model:  routeFree,
+		Routes: []string{routeFree, routePaid},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	calls := stubCalls(t, logPath)
+	if len(calls) != 2 || !strings.Contains(calls[1], "-s ses_live") || !strings.Contains(calls[1], "--model "+routePaid) {
+		t.Fatalf("want the session resumed on the next route; the stub ran:\n%s", strings.Join(calls, "\n"))
+	}
+	_, finished, fallbacks := RouteFallbacks(res)
+	if finished != routePaid || len(fallbacks) != 1 {
+		t.Fatalf("route report finished=%q fallbacks=%+v, want the paid route with one fallback", finished, fallbacks)
+	}
+	fb := fallbacks[0]
+	if fb.Route != routeFree || fb.Next != routePaid || fb.Reason != "usage_limit" {
+		t.Errorf("fallback = %+v, want free -> paid (usage_limit)", fb)
+	}
+	want := before.Add(235417000 * time.Millisecond)
+	if fb.ResetAt.Before(want.Add(-time.Second)) || fb.ResetAt.After(want.Add(time.Second)) {
+		t.Errorf("ResetAt = %v, want ~%v from retryAfterMs", fb.ResetAt, want)
+	}
+}
+
 // A transient provider error is now a route failure: the next configured route resumes
 // the SAME session, because a route that dies transiently would only be retried into
 // the same failure on this one.
