@@ -1664,11 +1664,11 @@ section note.
 ### Stop
 
 > Stop marks a HARD limit the loop cannot wait out: a budget/credit
-> exhaustion (out of credits, spend-cap or monthly-limit reached) with no
-> rolling-window reset to poll for. The loop stops the run cleanly instead of
+> exhaustion (out of credits, spend-cap or a billing limit) or a monthly cap
+> that states no reset to poll for. The loop stops the run cleanly instead of
 > entering the supervised wait. Zero value (false) keeps the wait-and-poll
 > behaviour for the rolling-window subscription caps that claude, codex and
-> opencode hit.
+> opencode hit — and for a monthly cap that states when it lifts (CLA-1071).
 
 ### Window
 
@@ -1849,16 +1849,17 @@ section note.
 >     server it hands over and denies `execute`.
 >   - Billing depends on the configured backend, not opencode: metered pay-per-token
 >     (OpenRouter / Zen), a monthly-limit subscription (opencode Go), or the Command
->     Code plan's rolling usage windows — 5-hour, daily and weekly. The first two
->     are hard caps; a rolling window names the cap and usually states its reset,
->     so DetectLimit reports it as a WAITABLE limit (Limit.Stop unset, ResetAt
->     parsed when stated, Limit.Window labelled) and the loop supervises the wait.
->     The window is read from the provider's structured `rateLimit.window` in the
->     response body opencode passes through verbatim, falling back to the message
->     wording. The hard cases (402 / "out of credits" / "monthly limit reached")
->     still set Limit.Stop so the loop stops cleanly rather than waiting for a
->     reset that never comes. The self-accounted budget breaker is the primary
->     control; ReadUsage is unsupported.
+>     Code plan's rolling usage windows — 5-hour, daily and weekly. The metered
+>     backend is a hard cap; a rolling window, or a monthly cap that states when it
+>     lifts (retryAfterMs, resets_at, resets_in_seconds or parseable prose), names
+>     the cap and its reset, so DetectLimit reports it as a WAITABLE limit
+>     (Limit.Stop unset, ResetAt parsed when stated, Limit.Window labelled) and the
+>     loop supervises the wait. The window is read from the provider's structured
+>     `rateLimit.window` in the response body opencode passes through verbatim,
+>     falling back to the message wording. The hard cases (402 / "out of credits" /
+>     a monthly cap that states no reset) still set Limit.Stop so the loop stops
+>     cleanly rather than waiting for a reset that never comes. The self-accounted
+>     budget breaker is the primary control; ReadUsage is unsupported.
 >   - Usage: 2.x emits step_finish only for tool-call steps, never for the final
 >     answer, so the stream under-counts. After each process exits the adapter
 >     reads `opencode session export --standalone <sid>` for the authoritative
@@ -2335,10 +2336,16 @@ section note.
 
 ### opencodeBudgetRe
 
-> opencodeBudgetRe recognizes a HARD budget/credit-exhaustion stop from the
-> configured provider: out of credits, spend-cap or monthly/billing-limit
-> reached, or an HTTP 402 Payment Required. This is a STOP (Limit.Stop) — there
-> is no window to wait out.
+> opencodeBudgetRe recognizes a budget/credit stop from the configured provider:
+> out of credits, spend-cap or billing-limit reached, an HTTP 402 Payment
+> Required, or the monthly window's wording.
+>
+> The hard arms are a STOP (Limit.Stop) — there is no window to wait out — and
+> they win whatever reset the event claims. The monthly wording is NOT
+> automatically a stop: DetectLimit consults the stated reset first, so a monthly
+> cap that states when it lifts (retryAfterMs / resets_at / resets_in_seconds /
+> parseable prose) is a WAITABLE usage_limit with Window "monthly", and only a
+> monthly cap with no stated reset keeps the Stop (CLA-1071).
 >
 > It carries only phrasings that NAME a hard condition. The generic wordings
 > that name an exhausted quota without saying which window it is — "usage limit
@@ -2389,8 +2396,11 @@ section note.
 >     transient ladder instead of a supervised wait (review 1.review-2.2).
 >
 > Deliberately narrow. A bare 429 "rate limit" names no window and stays
-> transient, and the hard budget arms above are checked FIRST — so a monthly cap
-> typed as provider.quota is still a Stop.
+> transient. The hard budget arms above are checked FIRST — so a monthly cap
+> typed as provider.quota is still a Stop when it states no reset. DetectLimit
+> reads the monthly wording itself, so a monthly cap that states its reset is a
+> waitable usage_limit even though opencodeRollingQuotaRe does not match it
+> (CLA-1071).
 
 ### opencodeResetInRe
 

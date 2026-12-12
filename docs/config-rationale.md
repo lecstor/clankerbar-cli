@@ -2819,6 +2819,13 @@ section note.
 > the backstop the 2026-09-24 decision accepted for the narrow loosening of
 > CLA-457 (a session that recorded a branch it never pushed, during an outage,
 > still reaches a review phase).
+>
+> CLA-1067: when the remote cannot be read at all, the terminal step's delivery
+> rule is qualified here, because that state makes the pushed tip unknowable by
+> construction. The session sends the full HEAD SHA it has as
+> `delivery.commit` and says in its outcome that it could not be confirmed
+> against origin, rather than choosing between an unverifiable SHA and
+> withholding the hand-over the brief requires.
 
 ### reviewGateScope
 
@@ -2977,6 +2984,18 @@ section note.
 > enforces it — the round cap and the non-convergence breaker — is
 > verifyDriverBounds, because the branchless variant has no plane finding ids
 > to count or park on.
+
+### verifyTerminalStep
+
+> verifyTerminalStep ends a verification round: the hand-over only when no MUST
+> remains open, otherwise a silent hold for the driver to spawn another fix.
+>
+> CLA-1067: its clean-pass hand-over declares the same delivery as the review
+> and fix terminal steps - the pushed HEAD SHA and the PR number, riding the
+> same atomic call as closeRound and risk - because this session is often the
+> one that pushed the last fix and opened the PR, and a task whose
+> delivery.commit is null or a pre-fix SHA fails the per-batch CI match
+> (no_delivery_commit / ci_head_moved) however clean the review was.
 
 ### noCodeVerifyTerminalStep
 
@@ -3342,6 +3361,22 @@ section note.
 > reclaim rides the shared worktreeReclaimStep - after the PR, before the
 > hand-off that must stay the emphatic final call. The runner-claimed briefs
 > leave both the PR and the reclaim to the runner (CLA-1035).
+>
+> CLA-1067: the hand-over call also declares the task's delivery - the pushed
+> HEAD SHA and the PR number. A session-claimed hand-over is the only route
+> that records them (the runner-claimed path records the same two facts from
+> origin itself before its submit_for_review, CLA-1046), and a per-batch CI
+> project compares delivery.commit with the trusted report's head: a null one
+> fails as no_delivery_commit, a pre-fix one as ci_head_moved, and either
+> strands a clean task in in_review (SNI-139, SNI-142, SNI-120). So the SHA is
+> required to be the POST-fix pushed tip, read from the worktree before the
+> reclaim deletes the tree it is read from. The capture is its own sentence
+> ahead of the reclaim in the step's text, not only inside the rule that follows
+> it: a session reading top-to-bottom otherwise runs `git rev-parse HEAD` after
+> moving to the PR base checkout for the reclaim, and declares that HEAD. A
+> provably pre-fix SHA is now refused at the call itself as
+> `stale_delivery_commit` (CLA-1065), so the rule names its remedy - re-issue
+> with the post-fix HEAD - beside the two stranded-task codes.
 
 ### reviewOnlyTerminalStep
 

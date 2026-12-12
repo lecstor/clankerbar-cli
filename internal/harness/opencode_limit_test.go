@@ -39,6 +39,81 @@ func opencodeQuotaEventFixture(t *testing.T) string {
 // missed it and the 429 rode the transient ladder.
 const fireworksNexus429Event = `{"type":"error","error":{"type":"provider.rate-limit","message":"Your Nexus plan's rolling 5-hour usage cap has been reached. It resets on December 7, 2026 at 3:06 AM UTC. Convert to paid Pro to keep going now: https://nexus.fireworks.ai/settings/billing","status":429,"response":{"body":"{\"error\":{\"type\":\"usage_limit_reached\",\"code\":\"usage_limit_reached\",\"message\":\"Your Nexus plan's rolling 5-hour usage cap has been reached. It resets on December 7, 2026 at 3:06 AM UTC. Convert to paid Pro to keep going now: https://nexus.fireworks.ai/settings/billing\",\"param\":null,\"resets_at\":1796612812,\"resets_in_seconds\":15942}}"}}}`
 
+// opencodeGoMonthlyCapEvent is the verbatim 2026-12-09 OpenCode Go monthly-cap
+// event (CLA-1071), captured from stdout under --format json. opencode types it
+// provider.go-limit; the message names a monthly window and the event's own
+// retryAfterMs states when it lifts (2d 17h). The provider body's prose ("resets
+// in 2d 17h") is a compound duration form parseOpencodeResetAt does not resolve,
+// so retryAfterMs is the only machine-readable reset on this event.
+const opencodeGoMonthlyCapEvent = `{"type":"error","error":{"type":"provider.go-limit","message":"OpenCode Go monthly usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.","status":429,"response":{"body":"{\"type\":\"error\",\"error\":{\"type\":\"GoUsageLimitError\",\"message\":\"OpenCode Go usage limit reached (monthly, resets in 2d 17h). ...\"},\"metadata\":{\"limitName\":\"monthly\",\"product\":\"go\"}}"},"retryAfterMs":235417000}}`
+
+// TestOpencodeDetectLimitGoMonthlyCap pins CLA-1071: the OpenCode Go monthly cap
+// STATES when it lifts (retryAfterMs, 2d 17h), so it is a waitable usage limit,
+// not the hard stop that sidelined the route until RELOAD and left the fleet
+// waiting on a window that had already reset.
+func TestOpencodeDetectLimitGoMonthlyCap(t *testing.T) {
+	res := Result{Stdout: opencodeGoMonthlyCapEvent}
+
+	facts := opencodeErrorFactsOf(res)
+	if facts.Status != 429 {
+		t.Errorf("facts.Status = %d, want 429", facts.Status)
+	}
+	if facts.RetryAfterMs != 235417000 {
+		t.Errorf("facts.RetryAfterMs = %d, want 235417000 (the event's own retryAfterMs)", facts.RetryAfterMs)
+	}
+
+	lim := (opencode{}).DetectLimit(res)
+	if !lim.Limited {
+		t.Fatal("DetectLimit.Limited = false — the monthly cap is a limit the wait can outlast")
+	}
+	if lim.Stop {
+		t.Error("DetectLimit.Stop = true — the event states its reset, so the loop waits it out instead of sidelining the route")
+	}
+	if lim.Reason != "usage_limit" {
+		t.Errorf("Reason = %q, want usage_limit", lim.Reason)
+	}
+	if lim.Window != "monthly" {
+		t.Errorf("Window = %q, want monthly (the message names the monthly window)", lim.Window)
+	}
+	wantReset := time.Now().Add(235417000 * time.Millisecond)
+	if d := lim.ResetAt.Sub(wantReset); d < -time.Second || d > time.Second {
+		t.Errorf("ResetAt = %v, want ~%v (now + retryAfterMs)", lim.ResetAt, wantReset)
+	}
+	// CLA-381 mutual exclusion: the classifier that would retry the same 429 must
+	// veto exactly what DetectLimit claims.
+	if (opencode{}).IsTransient(res) {
+		t.Error("IsTransient = true for the monthly cap — the route would be retried instead of cooled until the reset")
+	}
+	if (opencode{}).IsUnclassifiedTransient(res) {
+		t.Error("IsUnclassifiedTransient = true for the monthly cap")
+	}
+}
+
+// A monthly cap is a window only when the event states when it lifts. With no
+// stated reset it keeps the pre-CLA-1071 hard stop, because there is no instant
+// to wait for; the genuine hard stops stay Stop even beside a stated reset.
+func TestOpencodeDetectLimitMonthlyCapWindows(t *testing.T) {
+	const noReset = `{"type":"error","error":{"type":"provider.go-limit","message":"OpenCode Go monthly usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.","status":429,"response":{"body":"{\"type\":\"error\",\"error\":{\"type\":\"GoUsageLimitError\",\"message\":\"OpenCode Go usage limit reached (monthly).\"},\"metadata\":{\"limitName\":\"monthly\",\"product\":\"go\"}}"}}}`
+	cases := []opencodeDetectLimitCase{
+		{"monthly cap with no stated reset", Result{Stdout: noReset}, true, true, "", ""},
+		{"monthly cap with a prose reset", Result{Stdout: `{"type":"error","error":{"message":"You have reached your monthly usage limit. Your limit resets at 2027-01-01T00:00:00Z","status":429}}`}, true, false, "2027-01-01T00:00:00Z", "monthly"},
+		{"402 carrying a reset stays a Stop", Result{Stdout: `{"type":"error","error":{"message":"Payment Required","status":402,"retryAfterMs":235417000}}`}, true, true, "", ""},
+		{"out of credits with a monthly reset stays a Stop", Result{Stdout: `{"type":"error","error":{"message":"You are out of credits; monthly usage limit resets at 2027-01-01T00:00:00Z","status":429}}`}, true, true, "", ""},
+	}
+	assertOpencodeDetectLimitCases(t, cases)
+	// The doneWhen pins the REASON as well as the stop: every hard case above must
+	// report budget_exhausted, and the prose-reset monthly cap usage_limit.
+	for _, tc := range cases {
+		wantReason := "usage_limit"
+		if tc.wantStop {
+			wantReason = "budget_exhausted"
+		}
+		if lim := (opencode{}).DetectLimit(tc.res); lim.Reason != wantReason {
+			t.Errorf("%s: Reason = %q, want %q", tc.name, lim.Reason, wantReason)
+		}
+	}
+}
+
 // TestOpencodeDetectLimitFireworksNexusCap pins the verbatim 2026-12-07 Fireworks
 // Nexus 429 (CLA-1070) end to end: the classifier must read the provider body's
 // structured `usage_limit_reached` and its `resets_at`, label the 5-hour window,
@@ -130,6 +205,21 @@ func TestOpencodeStructuredUsageLimit(t *testing.T) {
 	if got, want := opencodeStatedReset(opencodeErrorFacts{ResetsAt: time.Unix(1796612812, 0).UTC(), ResetsInSeconds: 15942}, "", now), time.Unix(1796612812, 0).UTC(); !got.Equal(want) {
 		t.Errorf("opencodeStatedReset(prefers resets_at) = %v, want %v", got, want)
 	}
+	// CLA-1071: retryAfterMs is a structured relative reset too, read after the provider body's own
+	// fields and ahead of prose.
+	const retryAfterEvent = `{"type":"error","error":{"status":429,"retryAfterMs":235417000}}`
+	if got := opencodeErrorFactsOf(Result{Stdout: retryAfterEvent}).RetryAfterMs; got != 235417000 {
+		t.Errorf("facts.RetryAfterMs = %d, want 235417000", got)
+	}
+	if got, want := opencodeStatedReset(opencodeErrorFacts{RetryAfterMs: 235417000}, "", now), now.Add(235417000*time.Millisecond); !got.Equal(want) {
+		t.Errorf("opencodeStatedReset(retryAfterMs) = %v, want %v", got, want)
+	}
+	// retryAfterMs outranks the prose too: an event stating BOTH must take the
+	// structured instant, so moving the retryAfterMs branch below the prose parse
+	// fails this case.
+	if got, want := opencodeStatedReset(opencodeErrorFacts{RetryAfterMs: 235417000}, "Your limit resets at 2027-01-01T00:00:00Z", now), now.Add(235417000*time.Millisecond); !got.Equal(want) {
+		t.Errorf("opencodeStatedReset(retryAfterMs over prose) = %v, want %v", got, want)
+	}
 	// With no structured field, the prose is still read.
 	if got, want := opencodeStatedReset(opencodeErrorFacts{}, "It resets on December 7, 2026 at 3:06 AM UTC.", now), time.Date(2026, 12, 7, 3, 6, 0, 0, time.UTC); !got.Equal(want) {
 		t.Errorf("opencodeStatedReset(calendar prose) = %v, want %v", got, want)
@@ -152,6 +242,17 @@ func TestOpencodeStructuredUsageLimit(t *testing.T) {
 	}
 	if oobFacts.ResetsInSeconds != 0 {
 		t.Errorf("overflow resets_in_seconds = %d, want 0", oobFacts.ResetsInSeconds)
+	}
+	// A retryAfterMs beyond maxOpencodeRetryAfterMs is ignored for the same
+	// reason: multiplying it by time.Millisecond would overflow time.Duration into
+	// a bogus reset. The same monthly cap must then take no reset from it and keep
+	// the hard stop, so deleting the bound fails this case.
+	const retryAfterOverflow = `{"type":"error","error":{"message":"OpenCode Go monthly usage limit reached","status":429,"retryAfterMs":1000000000000000000}}`
+	if retryFacts := opencodeErrorFactsOf(Result{Stdout: retryAfterOverflow}); retryFacts.RetryAfterMs != 0 {
+		t.Errorf("overflow retryAfterMs = %d, want 0", retryFacts.RetryAfterMs)
+	}
+	if lim := (opencode{}).DetectLimit(Result{Stdout: retryAfterOverflow}); !lim.ResetAt.IsZero() {
+		t.Errorf("DetectLimit(overflow retryAfterMs).ResetAt = %v, want zero", lim.ResetAt)
 	}
 }
 
@@ -215,7 +316,7 @@ func TestOpencodeDetectLimit(t *testing.T) {
 		// must not demote it to "no limit".
 		{"provider.quota 5-hour window without a stated reset", Result{Stdout: `{"type":"error","error":{"type":"provider.quota","message":"You've reached your 5-hour usage limit for your plan.","status":429}}`}, true, false, "", "5-hour"},
 		// The hard-stop arm keeps winning when the event is typed as a quota: a
-		// monthly cap is not a window to wait out (settled 2).
+		// monthly cap with no stated reset is not a window to wait out (settled 2).
 		{"provider.quota typed monthly cap is still a Stop", Result{Stdout: `{"type":"error","error":{"type":"provider.quota","message":"You have reached your monthly usage limit","status":429}}`}, true, true, "", ""},
 		// Review 1.review-1.1 / 1.review-3.1: the GENERIC budget phrasings
 		// ("usage limit reached", "insufficient ... quota") must not win over the
