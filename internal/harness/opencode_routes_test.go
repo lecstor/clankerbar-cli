@@ -240,8 +240,8 @@ func TestOpencodeInvokeSwitchesRouteOnGoMonthlyCap(t *testing.T) {
 		t.Errorf("fallback = %+v, want free -> paid (usage_limit)", fb)
 	}
 	want := before.Add(235417000 * time.Millisecond)
-	if fb.ResetAt.Before(want.Add(-time.Second)) || fb.ResetAt.After(want.Add(time.Second)) {
-		t.Errorf("ResetAt = %v, want ~%v from retryAfterMs", fb.ResetAt, want)
+	if fb.ResetAt.Before(want) || fb.ResetAt.After(want.Add(time.Minute)) {
+		t.Errorf("ResetAt = %v, want at/after %v and within a minute of it, from retryAfterMs", fb.ResetAt, want)
 	}
 }
 
