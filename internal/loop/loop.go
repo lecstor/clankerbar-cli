@@ -230,6 +230,10 @@ type Driver struct {
 	// the claim so a deterministic refusal costs no reclaim.
 	worktreeCheck func(ctx context.Context, req worktreeRequest, doneTip string) (string, originBranchFacts, error)
 
+	// mergedDelivery finds the merged PR that delivered a close-out whose branch is gone from origin.
+	// Nil means findMergedDelivery.
+	mergedDelivery func(ctx context.Context, checkout, slug, branch, base string) (mergedDelivery, error)
+
 	newAdapter func(name string) (harness.Adapter, error)
 
 	stateMu sync.Mutex
