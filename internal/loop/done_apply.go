@@ -191,7 +191,7 @@ func (r *phaseRun) applyReviewReport(ctx context.Context, w plane.ReportWriter, 
 			labelOf(r.t), r.drainNum, r.phaseLabel(), at.role, rec.Round)
 		return
 	}
-	outcome := config.AppendOutcome(st.Outcome, config.RenderReviewBlock(at.attr, rep))
+	outcome := config.AppendReviewBlock(st.Outcome, config.RenderReviewBlock(at.attr, rep))
 	if outcome != st.Outcome {
 		if err := w.RecordOutcome(ctx, at.res.Claim.TaskID, at.res.Claim.RunID, outcome); err != nil {
 			r.noteReportWrite("recording the review block on the outcome", err)
@@ -326,7 +326,7 @@ func (r *phaseRun) applyVerifyReport(ctx context.Context, w plane.ReportWriter, 
 	if !ok {
 		return
 	}
-	outcome := config.AppendOutcome(st.Outcome, config.RenderReviewBlock(at.attr, rep))
+	outcome := config.AppendReviewBlock(st.Outcome, config.RenderReviewBlock(at.attr, rep))
 	if outcome != st.Outcome {
 		if err := w.RecordOutcome(ctx, at.res.Claim.TaskID, at.res.Claim.RunID, outcome); err != nil {
 			r.noteReportWrite("recording the verification block on the outcome", err)

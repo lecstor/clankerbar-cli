@@ -136,6 +136,22 @@ outcome when the review phase spawns and its seam refuses a checkpoint whose
 outcome has not changed since. Each round records its own block. It is still
 not the long-term shape.
 
+The runner writes this block from a session's done report, so it bounds its own
+writes where a session cannot: a lease reclaimed with the review phase's tip
+marker unmoved re-runs review at a tip the outcome already records, and
+appending on every re-run grew one task's outcome to 257 identical-tip blocks
+(CLA-1073). `config.AppendReviewBlock` replaces the LAST block when its
+`reviewed tip` names the same revision as the new one's (a short and a full SHA
+of one commit are one tip), appends for a different tip, and leaves a retried
+write of the block already there a no-op. The replacement swaps the block's own
+text only: a section the driver appended under it — the fix phase's `### Fixes`,
+the hand-over's `**Tests**`, a park note — survives, below the new block, and
+answers the round it was written for rather than the block it now follows. Any
+other text under the block belongs to the block and is replaced with it. The
+block itself is unchanged in shape. Only the last block is ever a candidate: an
+earlier round's block is history, and both the fix brief and the seam gate read
+the LAST one (CLA-663).
+
 ### Two seam guards the split needs
 
 The review-only phase inherits phase 1's recorded branch (`HasWIP`), so the
