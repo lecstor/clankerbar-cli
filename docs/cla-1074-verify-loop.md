@@ -30,7 +30,10 @@ filed as CLA-1075 and CLA-1076.
   `f81d8e68`).
 - **Code**: clankerbar-cli at this worktree's base `5b50a88` (the deployed binary was
   v0.33.2, whose verify path is unchanged), and the plane at production main
-  `a23b6746` (2026-12-15 13:54 +1000), the same code as `origin/staging` for these files.
+  `a23b6746` (2026-12-15 13:54 +1000). The plane citations below are specific to
+  `a23b6746`: on `origin/staging` (where the CLA-1075/1076 fixes will land) these files
+  carry the same logic, except `stale.ts`, whose park check is at shifted lines
+  (508-511 instead of 486-497; the `claimWindowProgress` read is at line 498).
 
 ## Question 1: why a passing verify session ended without `phasesDone.verify` or `in_review`
 
@@ -59,8 +62,8 @@ The outcome and the durable record **did** write; the hand-over **failed at the 
 - **CLI verify finish path writes outcome then skips/fails the marker/status write --
   IN for the status write, by-design for the marker.** The status write is attempted
   and fails at the plane refusal above. The phase marker is never attempted:
-  `markPhaseDone` (`internal/loop/drain_start.go:213-231`) handles only `implement`,
-  `fix` and `review` and returns on the default branch (line 229) for `verify`;
+  `markPhaseDone` (`internal/loop/drain_start.go:213-242`) handles only `implement`,
+  `fix` and `review` and returns on the default branch (lines 229-230) for `verify`;
   `handOverVerifiedRound` has no `RecordPhaseDone` call. The start table never reads
   `phasesDone.verify` (`internal/loop/start_phase.go` reads only `implement` and
   `fix`), so the absent marker is not itself what blocked `in_review` or caused the
@@ -70,7 +73,10 @@ The outcome and the durable record **did** write; the hand-over **failed at the 
   OUT.** `RecordOutcome` succeeded (the outcome event exists), and the refusal code is
   `stale_delivery_commit`. `assertDeliveryCommitFresh` (`transition.ts:319-358`, called
   at line 388 for `submit_for_review`) computes the effective commit
-  `f81d8e68`, reads all non-void review records in the newest cycle (line 340-341),
+  `f81d8e68` (the CLI's `submit_for_review` carries no delivery argument, so
+  `transition.ts:329` falls back to the stored `before.deliveryCommit` written by the
+  `RecordDelivery` in step 2), reads all non-void review records in the newest cycle
+  (line 340-341),
   and refuses when some record's `reviewedTip` matches that commit (line 342) **and**
   some finding in that cycle is marked `fixed` at a different commit (lines 343-347).
   In MAK-594 all records were cycle 1 (no human verdict yet): the verify record just
@@ -119,9 +125,11 @@ was the delivery declaration.
 MAK-594 failed (claim_task: decode response: unexpected end of JSON input)" at 18:11:01
 (clanker2 `daemon.log:32362`), 18:41:28 (clanker1 `daemon.log:34413`) and 19:12:00
 (clanker2 `daemon.log:32667`). Those claims ran no session and declared no delivery, so
-the following expired leases were no-progress: reclaims at 08:11, 08:41 and 09:11 UTC
-charged `reclaim_count` 1 and 2, and the third tripped `RECLAIM_BOUND` at the 09:45 UTC
-sweep, producing the park and operator question quoted in the task.
+the expired leases that followed were no-progress. The exact sequence: the 08:11 UTC
+reclaim charged 0 (it took over the last verify run, whose delivery was attested); the
+08:41 reclaim charged 1; the 09:11 reclaim charged 2; and the 09:45 UTC sweep parked the
+lease from the 09:12 failed claim at `reclaimCount == 2`, producing the park and operator
+question quoted in the task.
 
 ## Fix tasks filed
 
