@@ -312,6 +312,11 @@ func TestAppendReviewBlock(t *testing.T) {
 		if want := existing + "\n\n" + first; got != want {
 			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
 		}
+		// And a new block that records no tip never replaces, even a block that records none either.
+		noTip := reviewBlockFor("pass", "", "second pass")
+		if got := AppendReviewBlock(existing, noTip); got != existing+"\n\n"+noTip {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant an append\n%s", got, existing+"\n\n"+noTip)
+		}
 	})
 }
 

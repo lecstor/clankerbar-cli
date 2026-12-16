@@ -181,7 +181,10 @@ func AppendReviewBlock(existing, block string) string {
 		return AppendOutcome(existing, block)
 	}
 	loc, ok := lastReviewBlockIn(existing)
-	if !ok || reviewedTipOf(existing[loc.start:loc.own]) != reviewedTipOf(block) {
+	// An absent tip line is never a match: two blocks that record no tip cannot be known to review
+	// the same revision, so the new block appends.
+	newTip := reviewedTipOf(block)
+	if !ok || newTip == "" || reviewedTipOf(existing[loc.start:loc.own]) != newTip {
 		return AppendOutcome(existing, block)
 	}
 	parts := make([]string, 0, 4)
