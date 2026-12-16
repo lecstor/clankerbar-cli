@@ -1,6 +1,6 @@
 package loop
 
-// CLA-1024: a Stop-class limit (budget, credits, 402, a monthly cap) has no reset to poll for, so the
+// CLA-1024: a Stop-class limit (budget, credits, 402, a monthly cap that states no reset) has no reset to poll for, so the
 // route it was reported on is out until the operator acts. In a multi-route phase that sidelines the
 // route and the wait carries on with the routes still in play; it ends the run only when NOTHING is
 // left, and a single-route phase keeps the immediate LIMIT_STOP it always had.

@@ -283,12 +283,18 @@ const RunnerHandoffPreamble = "You are resuming run " + PhaseRunPlaceholder + " 
 
 // RunnerHandoffContinuation adapts a shipped handoff continuation for a runner-claimed session: the
 // waiting reference becomes the brief's own rule and the runner's prohibition - including the write
-// ban - is appended.
+// ban - is appended. The shipped hand-over's delivery argument is stripped: this successor never
+// calls submit_for_review, and the runner records delivery.commit/pr from origin itself
+// (internal/loop/pr_handover.go, CLA-1046).
 func RunnerHandoffContinuation(continuation string) string {
 	if continuation == "" {
 		return ""
 	}
-	return strings.Replace(continuation, rerunGuidance, runnerRerunGuidance, -1) + runnerForbidden
+	continuation = strings.Replace(continuation, rerunGuidance, runnerRerunGuidance, -1)
+	continuation = strings.Replace(continuation, handOverDeliveryCapture, "", 1)
+	continuation = strings.Replace(continuation, ", "+handOverDeliveryShape, "", 1)
+	continuation = strings.Replace(continuation, handOverDeliveryRule, "", 1)
+	return continuation + runnerForbidden
 }
 
 // RunnerImplementBrief returns the implement phase's brief for a runner-claimed session.

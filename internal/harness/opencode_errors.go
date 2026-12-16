@@ -9,19 +9,34 @@ import (
 	"time"
 )
 
-// opencodeBudgetRe recognizes a HARD budget/credit-exhaustion stop from the configured provider:
-// out of credits, spend-cap or monthly/billing-limit reached, or an HTTP 402 Payment Required. The
-// generic wordings that name an exhausted quota without saying which window it is — "usage limit
-// reached", "insufficient quota" — live in opencodeGenericLimitRe, because the SAME words arrive
-// on a rolling subscription window that a wait can outlast: a provider.quota event whose text is
-// "Usage limit reached ...
-var opencodeBudgetRe = regexp.MustCompile(`(?i)"status(code)?": ?402` +
+// opencodeHardBudgetWords are the HARD budget/credit-exhaustion wordings: an exhausted balance, a
+// spend cap or a billing limit is an account condition, not a window a wait can outlast. An HTTP
+// 402 Payment Required is the same stop in status form. The generic wordings that name an
+// exhausted quota without saying which window it is — "usage limit reached", "insufficient quota"
+// — live in opencodeGenericLimitRe, because the SAME words arrive on a rolling subscription window
+// that a wait can outlast.
+const opencodeHardBudgetWords = `"status(code)?": ?402` +
 	`|payment required` +
 	`|out of (credit|credits|balance)` +
 	`|insufficient (credit|credits|fund|funds|balance)` +
 	`|(credit|token) balance (is )?(too low|depleted)` +
 	`|spend[ -]?(cap|limit)|spending limit` +
-	`|monthly (usage )?limit|billing (hard )?limit`)
+	`|billing (hard )?limit`
+
+// opencodeMonthlyCapWords is the monthly cap's WINDOW wording. It is a hard stop only when nothing
+// states when it lifts, so DetectLimit must consult the stated reset before deciding it (CLA-1071).
+const opencodeMonthlyCapWords = `monthly (usage )?limit`
+
+// opencodeHardBudgetRe recognizes a hard stop from its wording alone.
+var opencodeHardBudgetRe = regexp.MustCompile(`(?i)` + opencodeHardBudgetWords)
+
+// opencodeMonthlyCapRe recognizes the monthly window's wording on its own.
+var opencodeMonthlyCapRe = regexp.MustCompile(`(?i)` + opencodeMonthlyCapWords)
+
+// opencodeBudgetRe recognizes ANY budget stop — a hard wording above, or the monthly window's
+// wording — for the classifiers that only need to know the failure is not a retryable blip. Only
+// DetectLimit separates the two, because only it knows whether the event stated a reset.
+var opencodeBudgetRe = regexp.MustCompile(`(?i)` + opencodeHardBudgetWords + `|` + opencodeMonthlyCapWords)
 
 // opencodeGenericLimitRe names an exhausted quota WITHOUT naming a window or a hard condition: the
 // legacy "usage limit reached", and "insufficient [provider] quota".
@@ -42,7 +57,8 @@ var opencodeRollingQuotaRe = regexp.MustCompile(`(?i)"type": ?"provider\.quota"`
 	`|\b(session|daily|weekly)\s+usage\s+(?:limit|quota|cap)\b` +
 	// CLA-1024: a FREE-TIER cap ("Free usage limit reached") is a recurring rolling limit like any
 	// other plan window, even untagged: reading it as a depleted paid account stops the whole run on
-	// a cap that lifts. The hard-stop arms above it still win (a monthly cap or a 402 stays Stop).
+	// a cap that lifts. The hard-stop arms above it still win (a 402, or a monthly cap with no stated
+	// reset, stays Stop).
 	`|\bfree\s+(?:tier\s+)?usage\s+(?:limit|quota|cap)\b`)
 
 // opencodeResetRe captures the reset instant a rolling quota STATES as RFC3339, e.g. "Your limit
@@ -115,13 +131,18 @@ func parseOpencodeResetOn(s string) time.Time {
 
 // opencodeStatedReset resolves the instant the failure says its window lifts, preferring the
 // provider's STRUCTURED fields over its prose: Fireworks states both `resets_at` (unix seconds)
-// and `resets_in_seconds` in its body, and either is more precise than a sentence.
+// and `resets_in_seconds` in its body, and either is more precise than a sentence. OpenCode Go's
+// monthly cap states its reset only as `retryAfterMs`, because its prose ("resets in 2d 17h") is a
+// compound duration the prose parsers do not read.
 func opencodeStatedReset(f opencodeErrorFacts, text string, now time.Time) time.Time {
 	if !f.ResetsAt.IsZero() {
 		return f.ResetsAt
 	}
 	if f.ResetsInSeconds > 0 {
 		return now.Add(time.Duration(f.ResetsInSeconds) * time.Second)
+	}
+	if f.RetryAfterMs > 0 {
+		return now.Add(time.Duration(f.RetryAfterMs) * time.Millisecond)
 	}
 	return parseOpencodeResetAt(text, now)
 }
@@ -131,14 +152,24 @@ func (opencode) DetectLimit(res Result) Limit {
 	// assistant's text is a {"type":"text"} part on stdout, so a task that merely discusses billing
 	// ("we're out of credits") must not trip a terminal stop.
 	text := opencodeErrorText(res)
-	// Hard budget stops keep winning: a monthly cap or an exhausted balance has no window to wait out,
-	// however the event is typed.
-	if opencodeBudgetRe.MatchString(text) {
-		return Limit{Limited: true, Stop: true, Reason: "budget_exhausted"}
-	}
 	// CLA-752: the provider's own STRUCTURED statement comes before its wording.
 	facts := opencodeErrorFactsOf(res)
 	reset := opencodeStatedReset(facts, text, time.Now())
+	// Hard budget stops keep winning: an exhausted balance, a spend cap or a 402 is an account
+	// condition with no window to wait out, however the event is typed and whatever reset it claims.
+	if opencodeHardBudgetRe.MatchString(text) {
+		return Limit{Limited: true, Stop: true, Reason: "budget_exhausted"}
+	}
+	// CLA-1071: a monthly cap is a WINDOW when the event states when it lifts — OpenCode Go's
+	// provider.go-limit event carries retryAfterMs (2d 17h) — so the loop must supervise the wait
+	// instead of sidelining the route until RELOAD. With no stated reset there is no instant to wait
+	// for, so the monthly wording stays the hard stop it always was.
+	if opencodeMonthlyCapRe.MatchString(text) {
+		if reset.IsZero() {
+			return Limit{Limited: true, Stop: true, Reason: "budget_exhausted"}
+		}
+		return Limit{Limited: true, ResetAt: reset, Reason: "usage_limit", Window: "monthly"}
+	}
 	if window, planLimit := opencodeWindowLimit(facts, text); planLimit {
 		return Limit{Limited: true, ResetAt: reset, Reason: "usage_limit", Window: window}
 	}
@@ -266,6 +297,10 @@ type opencodeErrorFacts struct {
 	ResetsAt time.Time
 	// ResetsInSeconds is the provider's structured relative reset, in seconds.
 	ResetsInSeconds int64
+	// RetryAfterMs is opencode's own structured retry hint, in milliseconds. OpenCode Go's monthly
+	// cap states when it lifts only here (`event.error.retryAfterMs`); its prose is a compound
+	// duration ("resets in 2d 17h") parseOpencodeResetAt does not read (CLA-1071).
+	RetryAfterMs int64
 }
 
 // maxOpencodeResetUnix is 9999-12-31T23:59:59Z — the ceiling time.Time.MarshalJSON accepts as
@@ -277,9 +312,13 @@ const maxOpencodeResetUnix int64 = 253402300799
 // time.Duration.
 const maxOpencodeResetInSeconds = int64(math.MaxInt64 / time.Second)
 
+// maxOpencodeRetryAfterMs bounds retryAfterMs so multiplying by time.Millisecond cannot overflow
+// time.Duration.
+const maxOpencodeRetryAfterMs = int64(math.MaxInt64 / time.Millisecond)
+
 // opencodeErrorFactsOf reads the structured facts out of a finished Result's terminal error event.
-// opencode does not re-parse the provider body, so `code`, `rateLimit`, `resets_at` and
-// `resets_in_seconds` are only reachable by decoding that string here.
+// opencode does not re-parse the provider body, so `code`, `rateLimit`, `resets_at`,
+// `resets_in_seconds` and `retryAfterMs` are only reachable by decoding that string here.
 func opencodeErrorFactsOf(res Result) opencodeErrorFacts {
 	line := opencodeTerminalErrorLine(res)
 	if line == "" {
@@ -348,6 +387,9 @@ func opencodeFactsFromObject(o map[string]any, providerBody bool) opencodeErrorF
 	if n, ok := opencodeJSONInt64(o["resets_in_seconds"]); ok && n > 0 && n <= maxOpencodeResetInSeconds {
 		f.ResetsInSeconds = n
 	}
+	if n, ok := opencodeJSONInt64(o["retryAfterMs"]); ok && n > 0 && n <= maxOpencodeRetryAfterMs {
+		f.RetryAfterMs = n
+	}
 	return f
 }
 
@@ -370,6 +412,9 @@ func opencodeMergeFacts(base, next opencodeErrorFacts) opencodeErrorFacts {
 	}
 	if base.ResetsInSeconds <= 0 {
 		base.ResetsInSeconds = next.ResetsInSeconds
+	}
+	if base.RetryAfterMs <= 0 {
+		base.RetryAfterMs = next.RetryAfterMs
 	}
 	return base
 }

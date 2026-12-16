@@ -653,7 +653,8 @@ func settlesTask(status string) bool {
 type Limit struct {
 	Limited bool
 	// Stop marks a HARD limit the loop cannot wait out: a budget/credit exhaustion (out of credits,
-	// spend-cap or monthly-limit reached) with no rolling-window reset to poll for.
+	// spend-cap, billing limit, or a monthly cap that states no reset), leaving no rolling-window
+	// reset to poll for.
 	Stop    bool
 	ResetAt time.Time // zero = unknown
 	Reason  string

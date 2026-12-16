@@ -108,12 +108,14 @@ window under `"wait"` — the phase then holds until the window ends.
 ## Stop-class routes
 
 A route that answers with a limit the loop cannot wait out — a budget or credit
-exhaustion, a 402, a monthly/spend cap, `budget_exhausted` — is **sidelined**
-until a `RELOAD` or a restart, and is never offered to a new session or a probe
-again in the meantime. It has no reset to poll for, so re-probing it every
-`poll_interval` only pays a dead subscription a visit (CLA-1024). A free-tier cap
-("Free usage limit reached") is deliberately NOT in this class: it is a rolling
-`usage_limit` and stays waitable.
+exhaustion, a 402, a spend cap, or a monthly cap that states no reset — is
+**sidelined** until a `RELOAD` or a restart, and is never offered to a new session
+or a probe again in the meantime. It has no reset to poll for, so re-probing it
+every `poll_interval` only pays a dead subscription a visit (CLA-1024). A free-tier
+cap ("Free usage limit reached") is deliberately NOT in this class: it is a rolling
+`usage_limit` and stays waitable. Nor is a monthly cap that STATES when it lifts —
+OpenCode Go's `provider.go-limit` event carries `retryAfterMs` — which is marked
+until that reset like any other `usage_limit` (CLA-1071).
 
 In a multi-route phase one route's Stop is not the phase's verdict: the phase
 waits on its other routes — typically a route a pricing window filtered out of

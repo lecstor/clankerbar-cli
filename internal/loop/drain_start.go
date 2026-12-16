@@ -82,6 +82,9 @@ func (s *drainSeq) prepareStart(ctx context.Context) startPrep {
 		labelOf(s.t), s.drainNum, claimLabel(claim), s.phases[choice.Index].Label(choice.Index), choice.Why)
 	s.closeOut = choice.CloseOut
 	if !choice.Branchless {
+		if choice.CloseOut && fetched && !of.OnOrigin && s.closeMergedCloseOut(ctx, checkout, task.Repo, prBase, claim, task.Branch) {
+			return startAbort
+		}
 		var ok bool
 		if choice, ok = s.prepareTaskDir(ctx, checkout, prBase, claim, task, of, fetched, choice); !ok {
 			return startAbort
