@@ -214,6 +214,107 @@ func TestAppendOutcome(t *testing.T) {
 	}
 }
 
+// reviewBlockFor renders a review block the way the driver writes one, so these tests read the real
+// block shape rather than a stand-in that could drift from it.
+func reviewBlockFor(verdict, tip, notes string) string {
+	return RenderReviewBlock(renderAttribution(), DoneReport{Verdict: verdict, ReviewedTip: tip, Notes: notes})
+}
+
+func TestAppendReviewBlock(t *testing.T) {
+	const otherTip = "fedcba9876543210fedcba9876543210fedcba98"
+	first := reviewBlockFor("pass", renderTip, "read the diff")
+	second := reviewBlockFor("pass", renderTip, "read it again")
+	newTip := reviewBlockFor("pass", otherTip, "after the fix")
+
+	t.Run("the outcome carries no review block yet", func(t *testing.T) {
+		if got, want := AppendReviewBlock("## Delivery\n\nbuilt it.", first), "## Delivery\n\nbuilt it.\n\n"+first; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+		if got := AppendReviewBlock("", first); got != first {
+			t.Errorf("AppendReviewBlock(\"\", ...) =\n%s\nwant\n%s", got, first)
+		}
+	})
+
+	// The bug: a review re-run at a tip the outcome already records must not stack another block.
+	t.Run("a second review at the same tip replaces the first", func(t *testing.T) {
+		got := AppendReviewBlock("## Delivery\n\nbuilt it.\n\n"+first, second)
+		if want := "## Delivery\n\nbuilt it.\n\n" + second; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+		if n := strings.Count(got, ReviewRecordHeading); n != 1 {
+			t.Errorf("the outcome carries %d review blocks, want 1", n)
+		}
+		if strings.Contains(got, "read the diff") {
+			t.Errorf("the replaced block's notes are still in the outcome:\n%s", got)
+		}
+	})
+
+	// Only the LAST block is a replacement candidate: an earlier round's block stays byte for byte,
+	// because the seam gate reads the newest one and an earlier one is history.
+	t.Run("a new tip appends after the last block, newest last", func(t *testing.T) {
+		got := AppendReviewBlock("## Delivery\n\nbuilt it.\n\n"+first, newTip)
+		want := "## Delivery\n\nbuilt it.\n\n" + first + "\n\n" + newTip
+		if got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+		if i, j := strings.Index(got, first), strings.Index(got, newTip); i < 0 || j < i {
+			t.Errorf("the newest block is not last:\n%s", got)
+		}
+	})
+
+	t.Run("a retried identical write leaves the outcome unchanged", func(t *testing.T) {
+		existing := "## Delivery\n\nbuilt it.\n\n" + first
+		if got := AppendReviewBlock(existing, first); got != existing {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant the outcome unchanged\n%s", got, existing)
+		}
+	})
+
+	t.Run("text after the replaced block survives, below the new one", func(t *testing.T) {
+		existing := "## Delivery\n\nbuilt it.\n\n" + first + "\n\n## Appendix\n\nkept regardless"
+		got := AppendReviewBlock(existing, second)
+		want := "## Delivery\n\nbuilt it.\n\n" + second + "\n\n## Appendix\n\nkept regardless"
+		if got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	// A fix phase appends `### Fixes` UNDER the block it answers, so it sits inside the block's
+	// extent; it is not the review's own text and a replacement must not swallow it.
+	t.Run("a fix section under the replaced block survives", func(t *testing.T) {
+		const fixes = "### Fixes\n- 1.review-1.1: fixed in abc1234\n\nfixed by: harness opencode, model model-x"
+		existing := "## Delivery\n\nbuilt it.\n\n" + first + "\n\n" + fixes
+		got := AppendReviewBlock(existing, second)
+		want := "## Delivery\n\nbuilt it.\n\n" + second + "\n\n" + fixes
+		if got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	t.Run("an earlier same-tip block is left alone", func(t *testing.T) {
+		// first also reviews renderTip, but it is the EARLIER block: only the last one is a
+		// replacement candidate, so a new block appends.
+		existing := first + "\n\n" + reviewBlockFor("findings", otherTip, "the earlier round")
+		got := AppendReviewBlock(existing, second)
+		if want := existing + "\n\n" + second; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+		// With the LAST block at the same tip, exactly that one is replaced.
+		existing = first + "\n\n" + reviewBlockFor("pass", renderTip, "the earlier round")
+		got = AppendReviewBlock(existing, second)
+		if want := first + "\n\n" + second; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	t.Run("a last block that records no tip is appended after", func(t *testing.T) {
+		existing := "## Delivery\n\nbuilt it.\n\n" + ReviewRecordHeading + "\n- verdict: pass\n\n### Notes\nhand written"
+		got := AppendReviewBlock(existing, first)
+		if want := existing + "\n\n" + first; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+	})
+}
+
 func TestHasTestsSectionMatchesThePlaneRule(t *testing.T) {
 	cases := map[string]bool{
 		"**Tests**\ngo test ./...":                    true,

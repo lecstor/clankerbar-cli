@@ -169,6 +169,109 @@ func AppendOutcome(existing, section string) string {
 	return strings.TrimRight(existing, "\n ") + "\n\n" + section
 }
 
+// AppendReviewBlock appends a rendered `## Review` block to an outcome, REPLACING the last one when
+// it records the same reviewed tip as block. A lease reclaimed with the review phase's tip marker
+// unmoved re-runs review at a tip the outcome already carries, and appending on every re-run grew one
+// task's outcome to 257 identical-tip blocks (CLA-1073). A different tip still appends, and only the
+// LAST block is ever replaced: the fix brief reads the LAST block and the seam gate refuses an old one
+// (CLA-663), so an earlier round's block is never touched.
+func AppendReviewBlock(existing, block string) string {
+	// A retried write of the same block is a no-op, as is the first one.
+	if strings.TrimSpace(existing) == "" || strings.Contains(existing, block) {
+		return AppendOutcome(existing, block)
+	}
+	loc, ok := lastReviewBlockIn(existing)
+	if !ok || reviewedTipOf(existing[loc.start:loc.own]) != reviewedTipOf(block) {
+		return AppendOutcome(existing, block)
+	}
+	parts := make([]string, 0, 4)
+	// The replaced block keeps its place, so a `## ` section after it stays after the new block.
+	if before := strings.TrimRight(existing[:loc.start], "\n "); before != "" {
+		parts = append(parts, before)
+	}
+	parts = append(parts, block)
+	// A fix phase's `### Fixes` sits under the block it answers; it is not the review's own text, so
+	// it survives the replacement instead of being replaced with it.
+	if kept := strings.TrimRight(existing[loc.own:loc.end], "\n "); kept != "" {
+		parts = append(parts, kept)
+	}
+	if after := strings.TrimLeft(existing[loc.end:], "\n"); after != "" {
+		parts = append(parts, after)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// reviewBlockLoc locates the LAST `## Review` block in an outcome. start is the offset of its heading
+// line; own is the offset where a section that is not the block's own begins (`### Fixes`, appended
+// under the block by the fix phase — equal to end when there is none); end is the offset of the next
+// `## ` heading, or the length of the outcome, because a block runs to the next level-2 heading.
+type reviewBlockLoc struct{ start, own, end int }
+
+// lastReviewBlockIn finds the last `## Review` block. Only the last: an earlier block is an earlier
+// round, and the fix brief's reading of the LAST block is what makes the newest review the one that
+// counts.
+func lastReviewBlockIn(outcome string) (reviewBlockLoc, bool) {
+	var loc reviewBlockLoc
+	found, inBlock := false, false
+	offset := 0
+	for _, line := range strings.SplitAfter(outcome, "\n") {
+		text := strings.TrimSuffix(line, "\n")
+		switch {
+		case isReviewHeadingLine(text):
+			loc = reviewBlockLoc{start: offset, own: -1, end: len(outcome)}
+			found, inBlock = true, true
+		case inBlock && isLevel2Heading(text):
+			loc.end, inBlock = offset, false
+		case inBlock && loc.own < 0 && isForeignSubheading(text):
+			loc.own = offset
+		}
+		offset += len(line)
+	}
+	if !found {
+		return reviewBlockLoc{}, false
+	}
+	if loc.own < 0 {
+		loc.own = loc.end
+	}
+	return loc, true
+}
+
+// isReviewHeadingLine reports whether a line is the review block's heading, tolerating trailing
+// whitespace (a CRLF paste, a stray trailing space) as the rest of the driver does.
+func isReviewHeadingLine(line string) bool {
+	return strings.TrimRight(line, " \t\r") == ReviewRecordHeading
+}
+
+// isLevel2Heading reports whether a line opens a new `## ` section. `### Findings` is level 3 and does
+// not match: it is part of the block it sits in.
+func isLevel2Heading(line string) bool {
+	return strings.HasPrefix(strings.TrimRight(line, " \t\r"), "## ")
+}
+
+// isForeignSubheading reports whether a line opens a `### ` section that is not the review block's
+// own. RenderReviewBlock writes exactly two, `### Findings` and `### Notes`; anything else at level 3
+// was appended under the block by a later phase.
+func isForeignSubheading(line string) bool {
+	text := strings.TrimRight(line, " \t\r")
+	if !strings.HasPrefix(text, "### ") {
+		return false
+	}
+	title := strings.TrimSpace(strings.TrimPrefix(text, "### "))
+	return !strings.EqualFold(title, "Findings") && !strings.EqualFold(title, "Notes")
+}
+
+// reviewedTipOf returns the tip a rendered review block records, "" when it carries no tip line.
+func reviewedTipOf(block string) string {
+	for _, line := range strings.Split(block, "\n") {
+		text := strings.TrimRight(line, " \t\r")
+		if !strings.HasPrefix(text, "- reviewed tip:") {
+			continue
+		}
+		return strings.Trim(strings.TrimSpace(strings.TrimPrefix(text, "- reviewed tip:")), "`")
+	}
+	return ""
+}
+
 // harnessOr and modelOr render an attribution value for a record line. An empty model is normal
 // (the harness default) and must not render as the bare word "model" followed by nothing, which
 // reads like a truncated write.
