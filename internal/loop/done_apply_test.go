@@ -432,6 +432,63 @@ func TestApplyDoneReport_VerifyAnswersFindingsThenRecordsTheDelta(t *testing.T) 
 	}
 }
 
+// A review re-run at a tip the outcome already records must not stack another `## Review` block:
+// that is how one task's outcome grew to 257 blocks (CLA-1073).
+func TestApplyDoneReport_ReviewReplacesABlockAtTheTipAlreadyRecorded(t *testing.T) {
+	earlier := config.RenderReviewBlock(config.Attribution{Harness: "claude", Model: "old"},
+		config.DoneReport{Verdict: "pass", ReviewedTip: doneTip, Notes: "first pass"})
+	rel := &reportReleaser{st: plane.TaskState{Outcome: "## Delivery\n\nbuilt it.\n\n" + earlier}}
+	r := doneRun(t, reportReview, rel, resumed())
+	at := doneAttempt(doneReportFor(`{"verdict":"pass","reviewedTip":"` + doneTip + `","notes":"re-read it"}`))
+	r.end.claim = &at.res
+
+	r.applyDoneReport(context.Background(), at)
+
+	if want := []string{callOutcome, callAppend}; !equalCalls(rel.calls, want) {
+		t.Fatalf("writes = %v, want %v", rel.calls, want)
+	}
+	if len(rel.outcomes) != 1 {
+		t.Fatalf("outcomes = %v, want one", rel.outcomes)
+	}
+	got := rel.outcomes[0]
+	if n := strings.Count(got, config.ReviewRecordHeading); n != 1 {
+		t.Errorf("the outcome carries %d review blocks, want 1:\n%s", n, got)
+	}
+	if !strings.Contains(got, "re-read it") || strings.Contains(got, "first pass") {
+		t.Errorf("the outcome does not carry the newer block in place of the older one:\n%s", got)
+	}
+	if !strings.Contains(got, "## Delivery") {
+		t.Errorf("the replaced block took the delivery record with it:\n%s", got)
+	}
+}
+
+// The verification round writes the same legacy block through the other review path, so a same-tip
+// verify must replace too.
+func TestApplyDoneReport_VerifyReplacesABlockAtTheTipAlreadyRecorded(t *testing.T) {
+	earlier := config.RenderReviewBlock(config.Attribution{Harness: "claude", Model: "old"},
+		config.DoneReport{Verdict: "findings", ReviewedTip: doneTip, Notes: "first pass"})
+	rel := &reportReleaser{st: plane.TaskState{Outcome: "## Delivery\n\nbuilt it.\n\n" + earlier}}
+	r := doneRun(t, reportVerify, rel, resumed())
+	at := doneAttempt(doneReportFor(`{"verdict":"pass","reviewedTip":"` + doneTip + `","notes":"re-checked it"}`))
+	r.end.claim = &at.res
+
+	r.applyDoneReport(context.Background(), at)
+
+	if want := []string{callFindings, callOutcome, callAppend}; !equalCalls(rel.calls, want) {
+		t.Fatalf("writes = %v, want %v", rel.calls, want)
+	}
+	if len(rel.outcomes) != 1 {
+		t.Fatalf("outcomes = %v, want one", rel.outcomes)
+	}
+	got := rel.outcomes[0]
+	if n := strings.Count(got, config.ReviewRecordHeading); n != 1 {
+		t.Errorf("the outcome carries %d review blocks, want 1:\n%s", n, got)
+	}
+	if !strings.Contains(got, "re-checked it") || strings.Contains(got, "first pass") {
+		t.Errorf("the outcome does not carry the newer block in place of the older one:\n%s", got)
+	}
+}
+
 func TestApplyDoneReport_MissingReportWritesNothing(t *testing.T) {
 	rel := &reportReleaser{}
 	r := doneRun(t, reportImplement, rel, nil)
