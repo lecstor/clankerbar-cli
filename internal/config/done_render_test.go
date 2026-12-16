@@ -290,6 +290,64 @@ func TestAppendReviewBlock(t *testing.T) {
 		}
 	})
 
+	// `### Notes` is the review session's own prose, so a heading inside it is not a later phase's
+	// section: it belongs to the block and must be replaced with the rest of it.
+	t.Run("a heading inside the replaced block's notes is replaced, not stranded", func(t *testing.T) {
+		notesWithHeading := reviewBlockFor("pass", renderTip, "### What I checked\n- the diff\n- the tests")
+		existing := "## Delivery\n\nbuilt it.\n\n" + notesWithHeading
+		got := AppendReviewBlock(existing, second)
+		if want := "## Delivery\n\nbuilt it.\n\n" + second; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+		if strings.Contains(got, "What I checked") {
+			t.Errorf("the replaced block's notes tail survived:\n%s", got)
+		}
+	})
+
+	// Plain text under the block is the block's own text unless it is a section the driver appends
+	// there; it goes with the block.
+	t.Run("plain text under the replaced block is replaced with it", func(t *testing.T) {
+		existing := "## Delivery\n\nbuilt it.\n\n" + first + "\n\nOperator note: keep an eye on this."
+		got := AppendReviewBlock(existing, second)
+		if want := "## Delivery\n\nbuilt it.\n\n" + second; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	// The hand-over appends `**Tests**` under the last block when the outcome carries none; like
+	// `### Fixes` it is the driver's, not the review's, and survives the replacement.
+	t.Run("a hand-over tests section under the replaced block survives", func(t *testing.T) {
+		const tests = "**Tests**\ngo test ./..."
+		existing := "## Delivery\n\nbuilt it.\n\n" + first + "\n\n" + tests
+		got := AppendReviewBlock(existing, second)
+		if want := "## Delivery\n\nbuilt it.\n\n" + second + "\n\n" + tests; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	// The same revision recorded as a short SHA and as a full one is one tip, not two.
+	t.Run("a short and a full SHA of one commit are the same tip", func(t *testing.T) {
+		short := reviewBlockFor("pass", renderTip[:8], "read the diff")
+		full := reviewBlockFor("pass", renderTip, "read it again")
+		got := AppendReviewBlock("## Delivery\n\nbuilt it.\n\n"+short, full)
+		if want := "## Delivery\n\nbuilt it.\n\n" + full; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+		if n := strings.Count(got, ReviewRecordHeading); n != 1 {
+			t.Errorf("the outcome carries %d review blocks, want 1", n)
+		}
+	})
+
+	// The retried-write no-op is scoped to the LAST block: a new block that happens to duplicate an
+	// EARLIER one while the last block names another tip still lands, newest last.
+	t.Run("a block identical to an earlier one is still appended when the last block differs", func(t *testing.T) {
+		existing := "## Delivery\n\nbuilt it.\n\n" + first + "\n\n" + newTip
+		got := AppendReviewBlock(existing, first)
+		if want := existing + "\n\n" + first; got != want {
+			t.Errorf("AppendReviewBlock() =\n%s\nwant\n%s", got, want)
+		}
+	})
+
 	t.Run("an earlier same-tip block is left alone", func(t *testing.T) {
 		// first also reviews renderTip, but it is the EARLIER block: only the last one is a
 		// replacement candidate, so a new block appends.

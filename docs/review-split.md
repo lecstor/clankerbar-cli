@@ -141,11 +141,16 @@ writes where a session cannot: a lease reclaimed with the review phase's tip
 marker unmoved re-runs review at a tip the outcome already records, and
 appending on every re-run grew one task's outcome to 257 identical-tip blocks
 (CLA-1073). `config.AppendReviewBlock` replaces the LAST block when its
-`reviewed tip` equals the new one's, appends for a different tip, leaves a
-retried identical write a no-op, and keeps whatever a later phase appended under
-the block (the fix phase's `### Fixes`) — the block itself is unchanged in shape.
-Only the last block is ever a candidate: an earlier round's block is history,
-and both the fix brief and the seam gate read the LAST one (CLA-663).
+`reviewed tip` names the same revision as the new one's (a short and a full SHA
+of one commit are one tip), appends for a different tip, and leaves a retried
+write of the block already there a no-op. The replacement swaps the block's own
+text only: a section the driver appended under it — the fix phase's `### Fixes`,
+the hand-over's `**Tests**`, a park note — survives, below the new block, and
+answers the round it was written for rather than the block it now follows. Any
+other text under the block belongs to the block and is replaced with it. The
+block itself is unchanged in shape. Only the last block is ever a candidate: an
+earlier round's block is history, and both the fix brief and the seam gate read
+the LAST one (CLA-663).
 
 ### Two seam guards the split needs
 
